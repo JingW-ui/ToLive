@@ -32,26 +32,6 @@ pub struct MediaCard {
 
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
-pub struct SampleRow {
-    filename: String,
-    duration: f64,
-    centers: Vec<f64>,
-}
-
-/// §6.5 规则预览卡的数据
-#[derive(Serialize, Clone, Default)]
-#[serde(rename_all = "camelCase")]
-pub struct RulePreview {
-    media_total: usize,
-    skipped: Vec<String>,
-    degraded: Vec<String>,
-    normal: usize,
-    cliplet_total: usize,
-    samples: Vec<SampleRow>,
-}
-
-#[derive(Serialize, Clone)]
-#[serde(rename_all = "camelCase")]
 pub struct Progress {
     done: usize,
     total: usize,
@@ -250,49 +230,6 @@ fn scan_dir(app: AppHandle, dir: String) -> Result<Vec<MediaCard>, String> {
 }
 
 #[tauri::command]
-fn plan_quick() -> Result<RulePreview, String> {
-    let s = Settings::load();
-    if s.src_dir.is_empty() {
-        return Err("请先在设置中选择源目录".into());
-    }
-    let db = Library::open()?;
-    let records = scan_records(&db, &s.src_dir)?;
-    let params = quick_params();
-    let mut rng = XorShift64::new(RNG_SEED);
-    let mut pv = RulePreview::default();
-    for r in records {
-        if r.duration <= 0.0 {
-            continue;
-        }
-        pv.media_total += 1;
-        match pick(
-            &MediaInfo::new(r.duration),
-            &params,
-            &mut rng,
-            &mut Probes::none(),
-        ) {
-            PickOutcome::SkippedTooShort => pv.skipped.push(r.filename),
-            PickOutcome::Picked { cliplets, degraded } => {
-                pv.cliplet_total += cliplets.len();
-                if degraded {
-                    pv.degraded.push(r.filename.clone());
-                } else {
-                    pv.normal += 1;
-                }
-                if pv.samples.len() < 3 {
-                    pv.samples.push(SampleRow {
-                        filename: r.filename,
-                        duration: r.duration,
-                        centers: cliplets.iter().map(|c| c.center_t).collect(),
-                    });
-                }
-            }
-        }
-    }
-    Ok(pv)
-}
-
-#[tauri::command]
 async fn export_quick(app: AppHandle) -> Result<ExportReport, String> {
     tauri::async_runtime::spawn_blocking(move || run_export(app))
         .await
@@ -409,7 +346,6 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             scan_dir,
-            plan_quick,
             export_quick,
             recent_exports,
             get_settings,
