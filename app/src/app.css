@@ -2,8 +2,8 @@
   color-scheme: dark;
   font-family: "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
   font-size: 14px;
-  color: #e6e8ee;
-  background: #14161c;
+  color: rgba(255, 255, 255, 0.92);
+  background: #000;
 }
 
 * {
@@ -13,53 +13,81 @@
 body {
   margin: 0;
   min-height: 100vh;
-  background: linear-gradient(180deg, #14161c 0%, #191c25 100%);
+  background: #0a0a0c;
 }
 
 button {
   font: inherit;
-  border: 1px solid #3a4054;
-  background: #262b3a;
-  color: #e6e8ee;
-  border-radius: 8px;
+  color: rgba(255, 255, 255, 0.9);
+  background: transparent;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 6px;
   padding: 7px 14px;
   cursor: pointer;
+  transition:
+    background 0.15s,
+    border-color 0.15s;
 }
 
 button:hover:not(:disabled) {
-  background: #303748;
+  background: rgba(255, 255, 255, 0.07);
+  border-color: rgba(255, 255, 255, 0.32);
 }
 
 button:disabled {
-  opacity: 0.45;
+  opacity: 0.35;
   cursor: not-allowed;
 }
 
 button.primary {
-  background: #2563eb;
-  border-color: #2563eb;
+  background: #2e6bff;
+  border-color: #2e6bff;
+  color: #fff;
   font-weight: 600;
 }
 
 button.primary:hover:not(:disabled) {
-  background: #1d4fd7;
+  background: #2456d6;
+  border-color: #2456d6;
 }
 
 input,
 select {
   font: inherit;
-  background: #1d212c;
-  border: 1px solid #3a4054;
-  color: #e6e8ee;
-  border-radius: 8px;
-  padding: 7px 10px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: #fff;
+  border-radius: 6px;
+  padding: 8px 10px;
+}
+
+input::placeholder {
+  color: rgba(255, 255, 255, 0.3);
 }
 
 input[readonly] {
-  color: #9aa3b5;
+  color: rgba(255, 255, 255, 0.55);
 }
 
 input:focus,
 select:focus {
-  outline: 1px solid #2563eb;
+  outline: none;
+  border-color: #2e6bff;
+}
+
+progress {
+  accent-color: #2e6bff;
+}
+
+::-webkit-scrollbar {
+  width: 8px;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.14);
+  border-radius: 4px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
 }
