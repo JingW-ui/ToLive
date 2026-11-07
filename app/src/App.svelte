@@ -44,7 +44,7 @@
     kind: "info" | "ok" | "warn" | "err";
   }
 
-  type View = "quick" | "picker" | "records" | "settings";
+  type View = "quick" | "picker" | "records" | "logs" | "settings";
 
   let view = $state<View>("quick");
   let settings = $state<Settings | null>(null);
@@ -66,15 +66,16 @@
 
   function appendLog(msg: string, kind: LogLine["kind"] = "info") {
     const t = new Date().toLocaleTimeString("zh-CN", { hour12: false });
-    log = [...log.slice(-499), { id: ++logSeq, t, msg, kind }];
+    log = [...log.slice(-999), { id: ++logSeq, t, msg, kind }];
   }
 
   function clearLog() {
     log = [];
   }
 
+  // 日志页打开且有新行时,滚到最新
   $effect(() => {
-    if (logBody) logBody.scrollTop = logBody.scrollHeight;
+    if (view === "logs" && logBody) logBody.scrollTop = logBody.scrollHeight;
   });
 
   $effect(() => {
@@ -244,6 +245,9 @@
       >
         <span class="ico">🗂</span> 导出记录
       </button>
+      <button class="nav-item" class:active={view === "logs"} onclick={() => (view = "logs")}>
+        <span class="ico">📜</span> 日志
+      </button>
       <button
         class="nav-item"
         class:active={view === "settings"}
@@ -259,219 +263,221 @@
     </div>
   </aside>
 
-  <div class="body">
-    <main>
-      <div class="scroll">
-        {#if view === "quick"}
-          <div class="page-head">
-            <h1>快速模式</h1>
-          </div>
+  <main>
+    <div class="scroll">
+      {#if view === "quick"}
+        <div class="page-head">
+          <h1>快速模式</h1>
+        </div>
 
-          <div class="row dir">
-            <label>源目录</label>
-            <input
-              readonly
-              placeholder="选择含 DJI 视频的文件夹"
-              value={settings?.srcDir ?? ""}
-            />
-            <button onclick={() => pickDir("src")}>选择…</button>
-          </div>
-          {#if scanning}
-            <progress max={scanProgress.total || 1} value={scanProgress.done}></progress>
-            <div class="hint mono">{scanProgress.filename}</div>
-          {/if}
-          {#if settings && settings.srcDir && !settings.exportDir}
-            <div class="hint">⚠ 尚未设置导出目录——在「设置」中选择一次即可</div>
-          {/if}
+        <div class="row dir">
+          <label>源目录</label>
+          <input
+            readonly
+            placeholder="选择含 DJI 视频的文件夹"
+            value={settings?.srcDir ?? ""}
+          />
+          <button onclick={() => pickDir("src")}>选择…</button>
+        </div>
+        {#if scanning}
+          <progress max={scanProgress.total || 1} value={scanProgress.done}></progress>
+          <div class="hint mono">{scanProgress.filename}</div>
+        {/if}
+        {#if settings && settings.srcDir && !settings.exportDir}
+          <div class="hint">⚠ 尚未设置导出目录——在「设置」中选择一次即可</div>
+        {/if}
 
-          {#if cards.length > 0}
-            <h2 class="sect">素材库({cards.length})</h2>
-            <div class="grid">
-              {#each cards as m (m.path)}
-                <div class="filmcard">
-                  <div class="strip">
-                    {#each m.thumbs as t (t)}
-                      <img src={convertFileSrc(t)} loading="lazy" alt="" draggable="false" />
-                    {/each}
-                  </div>
-                  <div class="meta">
-                    <span class="fname" title={m.path}>{m.filename}</span>
-                    <span class="badge">{m.duration.toFixed(1)}s</span>
-                    {#if m.lrf}<span class="badge dim">LRF</span>{/if}
-                  </div>
+        {#if cards.length > 0}
+          <h2 class="sect">素材库({cards.length})</h2>
+          <div class="grid">
+            {#each cards as m (m.path)}
+              <div class="filmcard">
+                <div class="strip">
+                  {#each m.thumbs as t (t)}
+                    <img src={convertFileSrc(t)} loading="lazy" alt="" draggable="false" />
+                  {/each}
                 </div>
-              {/each}
-            </div>
-          {/if}
-
-          {#if errMsg}
-            <div class="card error">⚠ {errMsg}</div>
-          {/if}
-
-          {#if report}
-            <section class="card">
-              <h2>
-                {#if report.failed.length === 0}
-                  <span class="strong">✓</span> {report.ok} 张导出成功{:else}
-                  <span class="dim">⚠</span> {report.ok} 张成功 · {report.failed.length} 张失败{/if}
-              </h2>
-              {#if report.failed.length > 0}
-                <ul class="samples">
-                  {#each report.failed as f (f)}
-                    <li class="bad">{f}</li>
-                  {/each}
-                </ul>
-              {/if}
-              <div class="row">
-                <button class="primary" onclick={openOutput}>打开导出目录</button>
+                <div class="meta">
+                  <span class="fname" title={m.path}>{m.filename}</span>
+                  <span class="badge">{m.duration.toFixed(1)}s</span>
+                  {#if m.lrf}<span class="badge dim">LRF</span>{/if}
+                </div>
               </div>
-            </section>
-          {/if}
-        {:else if view === "picker"}
-          <div class="page-head">
-            <h1>人工精选</h1>
+            {/each}
           </div>
-          <div class="placeholder">
-            <div class="ph-icon">🎯</div>
-            <h2>随 M3 里程碑到来</h2>
-            <p>
-              与快速模式共用源目录:{settings?.srcDir || "(未选择)"}——选一次,两边生效。
-            </p>
-            <p>时间轴 J/K/L 逐帧、落旗标窗、标废段、tolive.json 持久化,然后批量进画廊导出。</p>
-          </div>
-        {:else if view === "records"}
-          <div class="page-head">
-            <h1>导出记录</h1>
-          </div>
+        {/if}
+
+        {#if errMsg}
+          <div class="card error">⚠ {errMsg}</div>
+        {/if}
+
+        {#if report}
           <section class="card">
-            {#if exports.length === 0}
-              <div class="hint">还没有导出记录——去快速模式跑一批。</div>
-            {:else}
-              <table>
-                <thead>
-                  <tr>
-                    <th>时间</th>
-                    <th>源视频</th>
-                    <th>中心</th>
-                    <th>窗宽</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {#each exports as x (x.id)}
-                    <tr>
-                      <td class="mono">
-                        {new Date(x.createdAt * 1000).toLocaleString("zh-CN", { hour12: false })}
-                      </td>
-                      <td class="mono" title={x.exportPath}>{x.mediaFilename}</td>
-                      <td class="mono">T{x.centerT.toFixed(3)}</td>
-                      <td class="mono">{x.windowW.toFixed(1)}s</td>
-                    </tr>
-                  {/each}
-                </tbody>
-              </table>
+            <h2>
+              {#if report.failed.length === 0}
+                <span class="strong">✓</span> {report.ok} 张导出成功{:else}
+                <span class="dim">⚠</span> {report.ok} 张成功 · {report.failed.length} 张失败{/if}
+            </h2>
+            {#if report.failed.length > 0}
+              <ul class="samples">
+                {#each report.failed as f (f)}
+                  <li class="bad">{f}</li>
+                {/each}
+              </ul>
             {/if}
-          </section>
-        {:else}
-          <div class="page-head">
-            <h1>设置</h1>
-          </div>
-          {#if draft}
-            <section class="card">
-              <h2>目录</h2>
-              <div class="row">
-                <label>源目录</label>
-                <input readonly value={draft.srcDir} placeholder="快速模式与人工精选共用" />
-                <button onclick={() => pickDir("src")}>选择…</button>
-              </div>
-              <div class="row">
-                <label>导出目录</label>
-                <input readonly value={draft.exportDir} placeholder="动图将落在此目录" />
-                <button onclick={() => pickDir("out")}>选择…</button>
-              </div>
-              <div class="hint">源目录跨模式共用:这里选一次,快速模式与人工精选同步生效。</div>
-            </section>
-            <section class="card">
-              <h2>快速模式参数</h2>
-              <div class="row">
-                <label>窗宽 W</label>
-                <select bind:value={draft.windowW}>
-                  {#each [2.0, 3.0, 4.0] as w (w)}
-                    <option value={w}>{w.toFixed(1)}s</option>
-                  {/each}
-                </select>
-                <span class="hint">单个动图覆盖的时长</span>
-              </div>
-              <div class="row">
-                <label>抖动 Δ</label>
-                <select bind:value={draft.jitter}>
-                  {#each [0, 0.3, 0.6, 1.0, 1.5] as d (d)}
-                    <option value={d}>{d.toFixed(1)}s</option>
-                  {/each}
-                </select>
-                <span class="hint">0 = 完全固定、可复现</span>
-              </div>
-              <div class="row">
-                <label>张数策略</label>
-                <label class="inline">
-                  <input type="checkbox" bind:checked={draft.byLength} /> 按长度递增
-                </label>
-                {#if draft.byLength}
-                  <span>封顶</span>
-                  <select bind:value={draft.maxN}>
-                    {#each [3, 4, 5, 6, 7, 8, 9, 10, 11, 12] as n (n)}
-                      <option value={n}>{n}</option>
-                    {/each}
-                  </select>
-                {:else}
-                  <span class="hint">固定 3 张:不随长度增长、不泛滥</span>
-                {/if}
-              </div>
-              <div class="row">
-                <button class="primary" onclick={saveSettings}>保存</button>
-                <button onclick={resetSettings}>恢复默认</button>
-                {#if saved}<span class="hint">✓ 已保存,立即生效</span>{/if}
-              </div>
-            </section>
-          {/if}
-          <section class="card">
-            <h2>导出格式</h2>
-            <ul class="samples">
-              <li>vivo:同名配对(D13)· JPEG + MP4 · H.264 Constrained Baseline · 双端实况凭据</li>
-              <li>苹果实况(HEIC + MOV)与 GCamera 单文件(小米/三星)随后续里程碑接入</li>
-            </ul>
+            <div class="row">
+              <button class="primary" onclick={openOutput}>打开导出目录</button>
+            </div>
           </section>
         {/if}
-      </div>
-
-      {#if view === "quick"}
-        <div class="actionbar">
-          <span class="status" class:mono={exporting}>{statusText}</span>
-          <span class="grow"></span>
-          <button
-            class="primary exportbtn"
-            onclick={doExport}
-            disabled={scanning || exporting || !settings?.srcDir || !settings?.exportDir}
-          >
-            {exporting ? `导出中 ${pct}%` : "开始导出"}
-          </button>
+      {:else if view === "picker"}
+        <div class="page-head">
+          <h1>人工精选</h1>
         </div>
+        <div class="placeholder">
+          <div class="ph-icon">🎯</div>
+          <h2>随 M3 里程碑到来</h2>
+          <p>
+            与快速模式共用源目录:{settings?.srcDir || "(未选择)"}——选一次,两边生效。
+          </p>
+          <p>时间轴 J/K/L 逐帧、落旗标窗、标废段、tolive.json 持久化,然后批量进画廊导出。</p>
+        </div>
+      {:else if view === "records"}
+        <div class="page-head">
+          <h1>导出记录</h1>
+        </div>
+        <section class="card">
+          {#if exports.length === 0}
+            <div class="hint">还没有导出记录——去快速模式跑一批。</div>
+          {:else}
+            <table>
+              <thead>
+                <tr>
+                  <th>时间</th>
+                  <th>源视频</th>
+                  <th>中心</th>
+                  <th>窗宽</th>
+                </tr>
+              </thead>
+              <tbody>
+                {#each exports as x (x.id)}
+                  <tr>
+                    <td class="mono">
+                      {new Date(x.createdAt * 1000).toLocaleString("zh-CN", { hour12: false })}
+                    </td>
+                    <td class="mono" title={x.exportPath}>{x.mediaFilename}</td>
+                    <td class="mono">T{x.centerT.toFixed(3)}</td>
+                    <td class="mono">{x.windowW.toFixed(1)}s</td>
+                  </tr>
+                {/each}
+              </tbody>
+            </table>
+          {/if}
+        </section>
+      {:else if view === "logs"}
+        <div class="page-head loghead">
+          <h1>日志</h1>
+          <span class="count">{log.length} 条</span>
+          <span class="grow"></span>
+          <button class="mini" onclick={clearLog}>清空</button>
+        </div>
+        <div class="logpage" bind:this={logBody}>
+          {#if log.length === 0}
+            <div class="hint">暂无日志。扫描、导出与设置操作都会记录在这里。</div>
+          {:else}
+            {#each log as l (l.id)}
+              <div class="logline {l.kind}">
+                <span class="lt">{l.t}</span><span class="lm">{l.msg}</span>
+              </div>
+            {/each}
+          {/if}
+        </div>
+      {:else}
+        <div class="page-head">
+          <h1>设置</h1>
+        </div>
+        {#if draft}
+          <section class="card">
+            <h2>目录</h2>
+            <div class="row">
+              <label>源目录</label>
+              <input readonly value={draft.srcDir} placeholder="快速模式与人工精选共用" />
+              <button onclick={() => pickDir("src")}>选择…</button>
+            </div>
+            <div class="row">
+              <label>导出目录</label>
+              <input readonly value={draft.exportDir} placeholder="动图将落在此目录" />
+              <button onclick={() => pickDir("out")}>选择…</button>
+            </div>
+            <div class="hint">源目录跨模式共用:这里选一次,快速模式与人工精选同步生效。</div>
+          </section>
+          <section class="card">
+            <h2>快速模式参数</h2>
+            <div class="row">
+              <label>窗宽 W</label>
+              <select bind:value={draft.windowW}>
+                {#each [2.0, 3.0, 4.0] as w (w)}
+                  <option value={w}>{w.toFixed(1)}s</option>
+                {/each}
+              </select>
+              <span class="hint">单个动图覆盖的时长</span>
+            </div>
+            <div class="row">
+              <label>抖动 Δ</label>
+              <select bind:value={draft.jitter}>
+                {#each [0, 0.3, 0.6, 1.0, 1.5] as d (d)}
+                  <option value={d}>{d.toFixed(1)}s</option>
+                {/each}
+              </select>
+              <span class="hint">0 = 完全固定、可复现</span>
+            </div>
+            <div class="row">
+              <label>张数策略</label>
+              <label class="inline">
+                <input type="checkbox" bind:checked={draft.byLength} /> 按长度递增
+              </label>
+              {#if draft.byLength}
+                <span>封顶</span>
+                <select bind:value={draft.maxN}>
+                  {#each [3, 4, 5, 6, 7, 8, 9, 10, 11, 12] as n (n)}
+                    <option value={n}>{n}</option>
+                  {/each}
+                </select>
+              {:else}
+                <span class="hint">固定 3 张:不随长度增长、不泛滥</span>
+              {/if}
+            </div>
+            <div class="row">
+              <button class="primary" onclick={saveSettings}>保存</button>
+              <button onclick={resetSettings}>恢复默认</button>
+              {#if saved}<span class="hint">✓ 已保存,立即生效</span>{/if}
+            </div>
+          </section>
+        {/if}
+        <section class="card">
+          <h2>导出格式</h2>
+          <ul class="samples">
+            <li>vivo:同名配对(D13)· JPEG + MP4 · H.264 Constrained Baseline · 双端实况凭据</li>
+            <li>苹果实况(HEIC + MOV)与 GCamera 单文件(小米/三星)随后续里程碑接入</li>
+          </ul>
+        </section>
       {/if}
-    </main>
+    </div>
 
-    <aside class="logpanel">
-      <div class="loghead">
-        <span>日志</span>
-        <button class="mini" onclick={clearLog}>清空</button>
+    {#if view === "quick"}
+      <div class="actionbar">
+        <span class="status" class:mono={exporting}>{statusText}</span>
+        <span class="grow"></span>
+        <button
+          class="primary exportbtn"
+          onclick={doExport}
+          disabled={scanning || exporting || !settings?.srcDir || !settings?.exportDir}
+        >
+          {exporting ? `导出中 ${pct}%` : "开始导出"}
+        </button>
       </div>
-      <div class="logbody" bind:this={logBody}>
-        {#each log as l (l.id)}
-          <div class="logline {l.kind}">
-            <span class="lt">{l.t}</span><span class="lm">{l.msg}</span>
-          </div>
-        {/each}
-      </div>
-    </aside>
-  </div>
+    {/if}
+  </main>
 </div>
 
 <style>
@@ -556,12 +562,6 @@
     margin-top: 2px;
   }
 
-  .body {
-    flex: 1;
-    display: flex;
-    min-width: 0;
-  }
-
   main {
     flex: 1;
     display: flex;
@@ -596,49 +596,57 @@
     border-radius: 8px;
   }
 
-  .logpanel {
-    width: 320px;
-    flex: none;
-    display: flex;
-    flex-direction: column;
-    border-left: 1px solid rgba(255, 255, 255, 0.07);
-    padding: 14px 0 10px;
+  .page-head {
+    margin-bottom: 16px;
+  }
+
+  .page-head h1 {
+    font-size: 20px;
+    margin: 0;
+    font-weight: 700;
+    color: #fff;
   }
 
   .loghead {
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    padding: 0 14px 10px;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.07);
-    color: rgba(255, 255, 255, 0.7);
-    font-size: 13px;
+    gap: 12px;
+  }
+
+  .loghead .count {
+    font-size: 12px;
+    color: rgba(255, 255, 255, 0.4);
   }
 
   .loghead .mini {
-    padding: 2px 10px;
-    font-size: 11px;
+    padding: 2px 12px;
+    font-size: 12px;
     border-radius: 6px;
   }
 
-  .logbody {
-    flex: 1;
+  .logpage {
+    background: #0d0d10;
+    border: 1px solid rgba(255, 255, 255, 0.07);
+    border-radius: 12px;
+    padding: 12px 16px;
+    min-height: 60vh;
+    max-height: calc(100vh - 190px);
     overflow-y: auto;
-    padding: 8px 14px;
     font-family: Consolas, monospace;
-    font-size: 11.5px;
-    line-height: 1.7;
+    font-size: 12.5px;
+    line-height: 1.9;
   }
 
   .logline {
     display: flex;
-    gap: 8px;
+    gap: 12px;
     color: rgba(255, 255, 255, 0.6);
     word-break: break-all;
   }
 
   .logline .lt {
     flex: none;
+    width: 76px;
     color: rgba(255, 255, 255, 0.3);
   }
 
@@ -653,24 +661,6 @@
   .logline.err .lm {
     color: rgba(255, 255, 255, 0.95);
     font-weight: 600;
-  }
-
-  .page-head {
-    margin-bottom: 16px;
-  }
-
-  .page-head h1 {
-    font-size: 20px;
-    margin: 0;
-    font-weight: 700;
-    color: #fff;
-  }
-
-  .sect {
-    font-size: 14px;
-    font-weight: 600;
-    color: rgba(255, 255, 255, 0.85);
-    margin: 18px 0 12px;
   }
 
   .row {
