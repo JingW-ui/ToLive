@@ -54,10 +54,6 @@ pub struct RulePreview {
 pub struct QuickRequest {
     src_dir: String,
     export_dir: String,
-    window_w: f64,
-    jitter: f64,
-    by_length: bool,
-    max_n: u32,
 }
 
 #[derive(Serialize, Clone)]
@@ -227,12 +223,14 @@ fn scan_dir(app: AppHandle, dir: String, state: State<LibraryState>) -> Result<V
     Ok(cards)
 }
 
-fn quick_params(req: &QuickRequest) -> QuickParams {
+/// 参数唯一真值在 `~/.tolive/settings.json`(dev-decisions D15)
+fn quick_params() -> QuickParams {
+    let s = tolive_core::settings::Settings::load();
     QuickParams {
-        window_w: req.window_w,
-        jitter: req.jitter,
-        mode: if req.by_length {
-            CountMode::ByLength { max_n: req.max_n }
+        window_w: s.window_w,
+        jitter: s.jitter,
+        mode: if s.by_length {
+            CountMode::ByLength { max_n: s.max_n }
         } else {
             CountMode::Fixed3
         },
@@ -241,9 +239,29 @@ fn quick_params(req: &QuickRequest) -> QuickParams {
 }
 
 #[tauri::command]
+fn get_settings() -> tolive_core::settings::Settings {
+    tolive_core::settings::Settings::load()
+}
+
+#[tauri::command]
+fn save_settings(
+    settings: tolive_core::settings::Settings,
+) -> Result<tolive_core::settings::Settings, String> {
+    settings.save()?;
+    Ok(settings)
+}
+
+#[tauri::command]
+fn reset_settings() -> tolive_core::settings::Settings {
+    let s = tolive_core::settings::Settings::default();
+    s.save().ok();
+    s
+}
+
+#[tauri::command]
 fn plan_quick(req: QuickRequest) -> Result<RulePreview, String> {
     let files = list_mp4s(&req.src_dir)?;
-    let params = quick_params(&req);
+    let params = quick_params();
     let mut rng = XorShift64::new(RNG_SEED);
     let mut pv = RulePreview::default();
     for p in files {
@@ -296,7 +314,7 @@ fn run_export(
     std::fs::create_dir_all(&req.export_dir).map_err(|e| format!("建导出目录失败:{e}"))?;
     let out_dir = Path::new(&req.export_dir);
     let db = Library::open()?;
-    let params = quick_params(&req);
+    let params = quick_params();
     let mut rng = XorShift64::new(RNG_SEED);
 
     // 先把全部选段算完:预览卡数字与实跑严格一致(§14.1)
@@ -373,6 +391,9 @@ pub fn run() {
             plan_quick,
             export_quick,
             recent_exports,
+            get_settings,
+            save_settings,
+            reset_settings,
             open_dir
         ])
         .run(tauri::generate_context!())

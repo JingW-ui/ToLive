@@ -42,16 +42,21 @@
     exportPath: string;
     createdAt: number;
   }
+  interface Settings {
+    windowW: number;
+    jitter: number;
+    byLength: boolean;
+    maxN: number;
+  }
 
-  type View = "quick" | "picker" | "records";
+  type View = "quick" | "picker" | "records" | "settings";
 
   let view = $state<View>("quick");
   let srcDir = $state("");
   let exportDir = $state("");
-  let windowW = $state(3.0);
-  let jitter = $state(0.6);
-  let byLength = $state(false);
-  let maxN = $state(8);
+  let settings = $state<Settings | null>(null);
+  let draft = $state<Settings | null>(null);
+  let saved = $state(false);
   let cards = $state<MediaCard[]>([]);
   let scanning = $state(false);
   let scanProgress = $state<Progress>({ done: 0, total: 0, filename: "" });
@@ -82,6 +87,51 @@
     }
   });
 
+  // 启动即载入设置(快速页的参数摘要 + 设置页草稿)
+  $effect(() => {
+    invoke<Settings>("get_settings")
+      .then((s) => (settings = s))
+      .catch((e) => (errMsg = String(e)));
+  });
+
+  // 进入「设置」页时,以已保存值为草稿
+  $effect(() => {
+    if (view === "settings" && settings) {
+      draft = { ...settings };
+      saved = false;
+    }
+  });
+
+  async function loadSettings() {
+    try {
+      settings = await invoke<Settings>("get_settings");
+    } catch (e) {
+      errMsg = String(e);
+    }
+  }
+
+  async function saveSettings() {
+    if (!draft) return;
+    try {
+      settings = await invoke<Settings>("save_settings", { settings: draft });
+      draft = { ...settings };
+      saved = true;
+      errMsg = "";
+    } catch (e) {
+      errMsg = String(e);
+    }
+  }
+
+  async function resetSettings() {
+    try {
+      settings = await invoke<Settings>("reset_settings");
+      draft = { ...settings };
+      saved = true;
+    } catch (e) {
+      errMsg = String(e);
+    }
+  }
+
   async function pickDir(which: "src" | "out") {
     const dir = await open({ directory: true, multiple: false });
     if (typeof dir === "string") {
@@ -91,7 +141,7 @@
   }
 
   function reqArgs() {
-    return { srcDir, exportDir, windowW, jitter, byLength, maxN };
+    return { srcDir, exportDir };
   }
 
   async function doScan() {
@@ -174,6 +224,13 @@
       >
         <span class="ico">🗂</span> 导出记录
       </button>
+      <button
+        class="nav-item"
+        class:active={view === "settings"}
+        onclick={() => (view = "settings")}
+      >
+        <span class="ico">⚙</span> 设置
+      </button>
     </nav>
 
     <div class="foot">
@@ -239,31 +296,15 @@
           <input readonly placeholder="动图将落在此目录" value={exportDir} />
           <button onclick={() => pickDir("out")}>选择…</button>
         </div>
-        <div class="row params">
-          <label>参数</label>
-          <span>窗宽</span>
-          <select bind:value={windowW}>
-            {#each [2.0, 3.0, 4.0] as w (w)}
-              <option value={w}>{w.toFixed(1)}s</option>
-            {/each}
-          </select>
-          <span>抖动 Δ</span>
-          <select bind:value={jitter}>
-            {#each [0, 0.3, 0.6, 1.0, 1.5] as d (d)}
-              <option value={d}>{d.toFixed(1)}s</option>
-            {/each}
-          </select>
-          <label class="inline">
-            <input type="checkbox" bind:checked={byLength} /> 按长度递增
-          </label>
-          {#if byLength}
-            <span>封顶</span>
-            <select bind:value={maxN}>
-              {#each [3, 4, 5, 6, 7, 8, 9, 10, 11, 12] as n (n)}
-                <option value={n}>{n}</option>
-              {/each}
-            </select>
-          {/if}
+        {#if settings}
+          <div class="hint">
+            当前参数:窗宽 {settings.windowW.toFixed(1)}s · Δ{settings.jitter.toFixed(1)} ·
+            {settings.byLength
+              ? `按长度递增(封顶 ${settings.maxN})`
+              : "固定 3 张"} · 在「设置」中修改
+          </div>
+        {/if}
+        <div class="row">
           <span class="grow"></span>
           <button onclick={doPlan} disabled={!srcDir || scanning || exporting}>规则预览</button>
           <button
@@ -339,6 +380,62 @@
           </div>
         </section>
       {/if}
+    {:else if view === "settings"}
+      <div class="page-head">
+        <h1>设置</h1>
+        <div class="sub">导出参数 · 保存后立即生效 · 重启保留,恢复默认才回厂(PRD §14.1)</div>
+      </div>
+      {#if draft}
+        <section class="card">
+          <h2>快速模式参数</h2>
+          <div class="row">
+            <label>窗宽 W</label>
+            <select bind:value={draft.windowW}>
+              {#each [2.0, 3.0, 4.0] as w (w)}
+                <option value={w}>{w.toFixed(1)}s</option>
+              {/each}
+            </select>
+            <span class="hint">单个动图覆盖的时长</span>
+          </div>
+          <div class="row">
+            <label>抖动 Δ</label>
+            <select bind:value={draft.jitter}>
+              {#each [0, 0.3, 0.6, 1.0, 1.5] as d (d)}
+                <option value={d}>{d.toFixed(1)}s</option>
+              {/each}
+            </select>
+            <span class="hint">0 = 完全固定、可复现</span>
+          </div>
+          <div class="row">
+            <label>张数策略</label>
+            <label class="inline">
+              <input type="checkbox" bind:checked={draft.byLength} /> 按长度递增
+            </label>
+            {#if draft.byLength}
+              <span>封顶</span>
+              <select bind:value={draft.maxN}>
+                {#each [3, 4, 5, 6, 7, 8, 9, 10, 11, 12] as n (n)}
+                  <option value={n}>{n}</option>
+                {/each}
+              </select>
+            {:else}
+              <span class="hint">固定 3 张:不随长度增长、不泛滥</span>
+            {/if}
+          </div>
+          <div class="row">
+            <button class="primary" onclick={saveSettings}>保存</button>
+            <button onclick={resetSettings}>恢复默认</button>
+            {#if saved}<span class="hint">✓ 已保存,立即生效</span>{/if}
+          </div>
+        </section>
+      {/if}
+      <section class="card">
+        <h2>导出格式</h2>
+        <ul class="samples">
+          <li>vivo:同名配对(D13)· JPEG + MP4 · H.264 Constrained Baseline · 双端实况凭据</li>
+          <li>苹果实况(HEIC + MOV)与 GCamera 单文件(小米/三星)随后续里程碑接入</li>
+        </ul>
+      </section>
     {:else if view === "picker"}
       <div class="page-head">
         <h1>人工精选</h1>

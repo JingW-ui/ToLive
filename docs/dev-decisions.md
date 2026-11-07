@@ -111,3 +111,9 @@ v2 包(单文件 GCamera,无填充 offset)在 vivo S15 相册仍 9/9 全静态�
 - **UI 资产**:缩略经 Tauri assetProtocol(`$HOME/.tolive/**`)渲染,不走 base64;为此 src-tauri 启用 `protocol-asset` feature。
 - **导出记录**:导出随写 cliplet 表(export_state=1),「导出记录」页展示最近 50 条(时间/源/中心/窗宽)。
 - **环境备忘**:Windows 下中途 kill 编译进程会损坏 cargo 增量缓存,表现为 rustc `STATUS_STACK_BUFFER_OVERRUN`;以 `CARGO_INCREMENTAL=0` 重编可恢复。Rust 侧源码变更后必须 `cargo clean -p tolive-app --release` 再编,前端 dist 变化不会触发壳重编。
+
+## D15 · 设置页与参数持久化(2026-11-07,M2.5.1)
+
+- 导出参数迁出快速模式页,进侧栏「设置」;**唯一真值 `~/.tolive/settings.json`**(serde camelCase;文件缺失/损坏 → 出厂默认 W3.0 / Δ0.6 / 固定 3 张 / 封顶 8),规则预览与导出命令均读盘取参,保存即生效(PRD §14.1:重启保留,恢复默认才回厂;非法输入收敛到合法区间)。
+- 快速模式页只剩:源目录 + 扫描 / 素材库网格 / 导出目录 + 规则预览 + 开始导出;当前参数以摘要行展示并指路「设置」。
+- **环境备忘(续 D14)**:rustc release 编译出现**跨 crate 随机崩溃**(0xc0000409 / 0xc0000005,内存 78GB 空闲排除压力;dev-profile 始终正常;同代码重试可通过)→ 遇崩先 `-j 2` 限并行重试;workspace 固化 `[profile.release] opt-level = 2`(顺带降 LLVM 优化激进度)。

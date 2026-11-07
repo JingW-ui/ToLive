@@ -6,3 +6,8 @@ members = ["crates/tolive-core", "crates/tolive-mp", "src-tauri"]
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
+
+# 规避 rustc/LLVM 在 opt-level=3 下编译 tolive_app_lib 的确定性崩溃
+# (STATUS_ACCESS_VIOLATION / STATUS_STACK_BUFFER_OVERRUN,dev 见 docs/dev-decisions.md D15)
+[profile.release]
+opt-level = 2
