@@ -133,9 +133,13 @@
       scanProgress = e.payload;
       appendLog(`整理 ${e.payload.done}/${e.payload.total} · ${e.payload.filename}`);
     });
+    const un3 = listen<string>("scan-warning", (e) => {
+      appendLog(e.payload, "err");
+    });
     return () => {
       un.then((f) => f());
       un2.then((f) => f());
+      un3.then((f) => f());
     };
   });
 

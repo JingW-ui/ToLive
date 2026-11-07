@@ -132,3 +132,15 @@ v2 包(单文件 GCamera,无填充 offset)在 vivo S15 相册仍 9/9 全静态�
 - **快捷键**(§12 子集):Space / J·K·L(按 ffprobe 帧率步进)/ M 落旗 / Shift+M 标废 / Delete 删旗 / Shift+←→ ±0.1s(Alt ±0.5s)/ Ctrl+Z·Y 撤销重做(每媒体 100 步)/ Esc 返回。**F 寻最清晰帧暂缺**——需要帧像素分析,随 M4 探针(跳黑/寻清晰)一并实现。
 - **批量导出**:导出 = 逐旗调 export_cliplet(vivo 配对,mode=1 精选落库),标废自动跳过;库卡片 ⚑N 徽标 + 顶部「⚑N · 跨 M 视频 · 批量导出」;PRD 的画廊预审(Screen C)随 M4 落地,当前以日志流水替代。
 - 撤销/重做作用于旗标数组快照;Esc 关闭时间轴即落盘返回素材库。
+
+## D17 · 扫描线程模型重做:UI 冻结修复(2026-11-08)
+
+**现象**:选择源目录后 UI 整体冻结。根因两层:`scan_dir`/`probe_media` 是同步命令,跑在 Tauri **主线程**上(webview IPC 全被堵死);M2.5 重构时并行 ffprobe 退化成了串行,缩略条也是逐文件串行 ffmpeg。
+
+**修复**:
+1. `scan_dir` / `probe_media` 改 **async + spawn_blocking**,重活全部离开主线程;进度事件因此可以实时到达 UI(此前事件被冻在队列里)。
+2. `scan_records` 恢复 **8 线程并行 ffprobe**(仅元数据;增量命中的文件零开销)。
+3. 缩略条 **4 路 ffmpeg 并发**(jobs 与卡片槽位按 chunk 分治,worker 直写自己的槽位);进度用 AtomicUsize 计数,跨线程 emit;缩略失败不中断扫描,以 `scan-warning` 事件推给日志页。
+4. 前端监听 `scan-warning`;首次扫描 113 个文件的预期耗时从"分钟级 + 全程冻结"降为"分钟级 + 全程可交互"。
+
+**经验**:Tauri 同步命令 = 主线程执行;任何超过几十毫秒的命令都必须 async + spawn_blocking。

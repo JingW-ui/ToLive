@@ -5,6 +5,8 @@
 //! 导出命令自带增量扫描(不依赖先点扫描,缩略条仅素材库展示用)。
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
@@ -105,47 +107,79 @@ fn list_thumb_files(dir: &Path) -> Vec<String> {
 }
 
 /// 增量扫描:path + size + mtime 命中即复用(不再 ffprobe,D14)。
-/// 缩略条不在此生成——那是素材库展示的事,导出/计划不需要等它。
+/// 新文件的 ffprobe 并行执行(8 线程,仅元数据);缩略条不在此生成。
 fn scan_records(db: &Library, dir: &str) -> Result<Vec<ScannedMedia>, String> {
     let files = list_mp4s(dir)?;
     let dir_hash = fnv1a_hex(&format!("dir|{dir}"));
-    let mut out = Vec::with_capacity(files.len());
+    let mut reused: Vec<ScannedMedia> = Vec::new();
+    let mut to_probe: Vec<PathBuf> = Vec::new();
     for p in &files {
         let path_str = p.to_string_lossy().into_owned();
-        let filename = p.file_name().unwrap().to_string_lossy().into_owned();
+        if let Some(r) = db.find_media(&path_str)?
+            && r.size == p.metadata().map(|m| m.len() as i64).unwrap_or(0)
+            && r.mtime == mtime_secs(p)
+            && r.duration > 0.0
+        {
+            reused.push(ScannedMedia {
+                id: r.id,
+                path: path_str,
+                filename: r.filename,
+                duration: r.duration,
+            });
+            continue;
+        }
+        to_probe.push(p.clone());
+    }
+    // 并行 ffprobe(仅元数据,不解码)
+    let probed: Vec<(PathBuf, String, f64, Option<String>)> = std::thread::scope(|s| {
+        let chunk = to_probe.len().div_ceil(8).max(1);
+        to_probe
+            .chunks(chunk)
+            .map(|c| {
+                s.spawn(move || {
+                    c.iter()
+                        .map(|p| {
+                            let duration = probe_duration(p).unwrap_or(0.0);
+                            let lrf = find_lrf(p).map(|x| x.to_string_lossy().into_owned());
+                            (
+                                p.clone(),
+                                p.file_name().unwrap().to_string_lossy().into_owned(),
+                                duration,
+                                lrf,
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect::<Vec<_>>()
+            .into_iter()
+            .flat_map(|h| h.join().unwrap_or_default())
+            .collect()
+    });
+    let mut out = reused;
+    for (p, filename, duration, lrf) in probed {
         let size = p.metadata().map(|m| m.len() as i64).unwrap_or(0);
-        let mtime = mtime_secs(p);
-
-        let (id, duration, lrf_path) = match db.find_media(&path_str)? {
-            Some(r) if r.size == size && r.mtime == mtime && r.duration > 0.0 => {
-                (r.id, r.duration, r.lrf_path)
-            }
-            _ => {
-                let d = probe_duration(p).unwrap_or(0.0);
-                let lrf = find_lrf(p).map(|x| x.to_string_lossy().into_owned());
-                let rec = MediaRecord {
-                    path: path_str.clone(),
-                    dir_hash: dir_hash.clone(),
-                    size,
-                    mtime,
-                    filename: filename.clone(),
-                    duration: d,
-                    lrf_path: lrf.clone(),
-                    scan_state: 2,
-                    ..Default::default()
-                };
-                let id = db.upsert_media(&rec)?;
-                (id, d, lrf)
-            }
+        let mtime = mtime_secs(&p);
+        let rec = MediaRecord {
+            path: p.to_string_lossy().into_owned(),
+            dir_hash: dir_hash.clone(),
+            size,
+            mtime,
+            filename: filename.clone(),
+            duration,
+            lrf_path: lrf,
+            scan_state: 2,
+            ..Default::default()
         };
+        let id = db.upsert_media(&rec)?;
         out.push(ScannedMedia {
             id,
-            path: path_str,
+            path: p.to_string_lossy().into_owned(),
             filename,
             duration,
         });
-        let _ = lrf_path;
     }
+    out.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(out)
 }
 
@@ -163,71 +197,142 @@ fn quick_params() -> QuickParams {
     }
 }
 
-/// 素材库:增量扫描 + 缩略条(已缓存的复用,缺的现做),逐文件回报进度
+/// 待生成缩略条的任务
+struct ThumbJob {
+    id: i64,
+    path: String,
+    filename: String,
+    lrf: bool,
+    source: PathBuf,
+    count: usize,
+    root: PathBuf,
+    duration: f64,
+}
+
+/// 素材库:增量扫描 + 缩略条(复用缓存,缺的 4 路 ffmpeg 并发现做),逐文件回报进度。
+/// 异步命令 + spawn_blocking:重活全部离开主线程,UI 不冻结(D17)。
 #[tauri::command]
-fn scan_dir(app: AppHandle, dir: String) -> Result<Vec<MediaCard>, String> {
+async fn scan_dir(app: AppHandle, dir: String) -> Result<Vec<MediaCard>, String> {
     if dir.is_empty() {
         return Err("请先选择源目录".into());
     }
-    let db = Library::open()?;
-    let records = scan_records(&db, &dir)?;
-    let total = records.len();
-    let mut cards: Vec<MediaCard> = Vec::with_capacity(total);
-    for (idx, r) in records.iter().enumerate() {
-        let lrf = find_lrf(Path::new(&r.path));
-        let cached = db.find_media(&r.path)?.and_then(|m| m.thumb_dir);
-        let thumbs = match cached {
-            Some(td) if list_thumb_files(Path::new(&td)).len() >= 4 => {
-                list_thumb_files(Path::new(&td))
+    tauri::async_runtime::spawn_blocking(move || {
+        let db = Library::open()?;
+        let records = scan_records(&db, &dir)?;
+        let total = records.len();
+        if total == 0 {
+            return Ok(vec![]);
+        }
+        let done = AtomicUsize::new(0);
+        let mut cards: Vec<Option<MediaCard>> = vec![None; total];
+        let mut jobs: Vec<ThumbJob> = Vec::new();
+
+        for (idx, r) in records.iter().enumerate() {
+            let cached = db.find_media(&r.path)?.and_then(|m| m.thumb_dir);
+            if let Some(td) = &cached {
+                let tf = list_thumb_files(Path::new(td));
+                if tf.len() >= 4 {
+                    // 缓存命中:直接出卡
+                    let d = done.fetch_add(1, Ordering::Relaxed) + 1;
+                    let _ = app.emit(
+                        "scan-progress",
+                        Progress { done: d, total, filename: r.filename.clone() },
+                    );
+                    cards[idx] = Some(MediaCard {
+                        id: r.id,
+                        path: r.path.clone(),
+                        filename: r.filename.clone(),
+                        duration: r.duration,
+                        lrf: find_lrf(Path::new(&r.path)).is_some(),
+                        thumbs: tf,
+                    });
+                    continue;
+                }
             }
-            _ => {
-                let key = fnv1a_hex(&format!(
-                    "{}|{}|{}",
-                    r.path,
-                    Path::new(&r.path).metadata().map(|m| m.len()).unwrap_or(0),
-                    {
-                        let p = Path::new(&r.path);
-                        p.metadata()
-                            .ok()
-                            .and_then(|m| m.modified().ok())
-                            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                            .map(|d| d.as_secs() as i64)
-                            .unwrap_or(0)
-                    }
-                ));
-                let root = tolive_home().join("thumbs").join(&key);
-                let source: PathBuf =
-                    lrf.as_ref().map(PathBuf::from).unwrap_or_else(|| PathBuf::from(&r.path));
-                let want = filmstrip_count(r.duration);
-                let paths = extract_filmstrip(&source, want, &root, r.duration).map_err(|e| {
-                    format!("缩略条生成失败({}):{e}", r.filename)
-                })?;
-                let dir_str = root.to_string_lossy().into_owned();
-                db.set_thumb_dir(r.id, &dir_str)?;
-                paths
-                    .iter()
-                    .map(|p| p.to_string_lossy().into_owned())
-                    .collect()
-            }
-        };
-        cards.push(MediaCard {
-            id: r.id,
-            path: r.path.clone(),
-            filename: r.filename.clone(),
-            duration: r.duration,
-            lrf: lrf.is_some(),
-            thumbs,
-        });
-        let _ = app.emit(
-            "scan-progress",
-            Progress {
-                done: idx + 1,
-                total,
+            let lrf = find_lrf(Path::new(&r.path));
+            let source = lrf.clone().unwrap_or_else(|| PathBuf::from(&r.path));
+            let key = fnv1a_hex(&format!(
+                "{}|{}|{}",
+                r.path,
+                Path::new(&r.path).metadata().map(|m| m.len()).unwrap_or(0),
+                mtime_secs(Path::new(&r.path))
+            ));
+            jobs.push(ThumbJob {
+                id: r.id,
+                path: r.path.clone(),
                 filename: r.filename.clone(),
-            },
-        );
-    }
-    Ok(cards)
+                lrf: lrf.is_some(),
+                source,
+                count: filmstrip_count(r.duration),
+                root: tolive_home().join("thumbs").join(key),
+                duration: r.duration,
+            });
+        }
+
+        // 缩略条:4 路 ffmpeg 并发;进度原子计数,事件实时推送
+        let warnings: Mutex<Vec<String>> = Mutex::new(Vec::new());
+        if !jobs.is_empty() {
+            std::thread::scope(|s| {
+                let chunk = jobs.len().div_ceil(4).max(1);
+                let done_ref = &done;
+                let app_ref = &app;
+                let warnings_ref = &warnings;
+                jobs
+                    .chunks(chunk)
+                    .zip(cards.chunks_mut(chunk))
+                    .for_each(|(job_chunk, card_chunk)| {
+                        s.spawn(move || {
+                            for (j, slot) in job_chunk.iter().zip(card_chunk.iter_mut()) {
+                                let res =
+                                    extract_filmstrip(&j.source, j.count, &j.root, j.duration);
+                                let d = done_ref.fetch_add(1, Ordering::Relaxed) + 1;
+                                let _ = app_ref.emit(
+                                    "scan-progress",
+                                    Progress {
+                                        done: d,
+                                        total,
+                                        filename: j.filename.clone(),
+                                    },
+                                );
+                                let thumbs = match res {
+                                    Ok(paths) => paths
+                                        .iter()
+                                        .map(|p| p.to_string_lossy().into_owned())
+                                        .collect(),
+                                    Err(e) => {
+                                        warnings_ref.lock().unwrap().push(format!(
+                                            "缩略条生成失败({}):{e}",
+                                            j.filename
+                                        ));
+                                        Vec::new()
+                                    }
+                                };
+                                *slot = Some(MediaCard {
+                                    id: j.id,
+                                    path: j.path.clone(),
+                                    filename: j.filename.clone(),
+                                    duration: j.duration,
+                                    lrf: j.lrf,
+                                    thumbs,
+                                });
+                            }
+                        });
+                    });
+            });
+        }
+
+        for w in warnings.into_inner().unwrap_or_default() {
+            let _ = app.emit("scan-warning", w);
+        }
+
+        let out: Vec<MediaCard> = cards.into_iter().flatten().collect();
+        if out.len() != total {
+            return Err("扫描结果不完整,请重试".into());
+        }
+        Ok(out)
+    })
+    .await
+    .map_err(|e| format!("扫描线程失败:{e}"))?
 }
 
 #[tauri::command]
@@ -357,16 +462,20 @@ fn save_flags(src: String, flags: Vec<SidecarFlag>) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn probe_media(src: String) -> Result<MediaProbe, String> {
-    let (duration, fps, width, height) =
-        probe_video(Path::new(&src)).ok_or_else(|| "ffprobe 读取失败".to_string())?;
-    Ok(MediaProbe {
-        duration,
-        fps,
-        width,
-        height,
-        lrf_path: find_lrf(Path::new(&src)).map(|p| p.to_string_lossy().into_owned()),
+async fn probe_media(src: String) -> Result<MediaProbe, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let (duration, fps, width, height) =
+            probe_video(Path::new(&src)).ok_or_else(|| "ffprobe 读取失败".to_string())?;
+        Ok(MediaProbe {
+            duration,
+            fps,
+            width,
+            height,
+            lrf_path: find_lrf(Path::new(&src)).map(|p| p.to_string_lossy().into_owned()),
+        })
     })
+    .await
+    .map_err(|e| format!("{e}"))?
 }
 
 /// 跨视频旗标汇总(有 sidecar 且非空者)
