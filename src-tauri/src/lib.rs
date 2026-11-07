@@ -1,16 +1,17 @@
 //! ToLive 桌面壳。
 //!
-//! M2.5:SQLite 库(tolive-core::db)+ 增量扫描(path+size+mtime)+ LRF 代理缩略胶片条
-//! + 导出落库与「导出记录」查询。快速模式端到端(M2.0)行为不变。
+//! M2.6:源目录/导出目录/导出参数全部持久化于 `~/.tolive/settings.json`,
+//! 源目录跨模式共用(快速 = 人工精选)。快速模式 = 选目录 → 一键导出:
+//! 导出命令自带增量扫描(不依赖先点扫描,缩略条仅素材库展示用)。
 
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter, State};
+use serde::Serialize;
+use tauri::{AppHandle, Emitter};
 
 use tolive_core::db::{fnv1a_hex, tolive_home, Library, MediaRecord};
+use tolive_core::settings::Settings;
 use tolive_core::{pick, Cliplet, CountMode, MediaInfo, PickOutcome, Probes, QuickParams, XorShift64};
 use tolive_mp::ffmpeg::{cut_window, extract_cover, extract_filmstrip, probe_duration};
 use tolive_mp::{attach_vivo_uuid_box, compose_vivo_cover, livephoto_id};
@@ -49,13 +50,6 @@ pub struct RulePreview {
     samples: Vec<SampleRow>,
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct QuickRequest {
-    src_dir: String,
-    export_dir: String,
-}
-
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct Progress {
@@ -72,8 +66,14 @@ pub struct ExportReport {
     output_dir: String,
 }
 
-/// 本会话已扫描的卡片(导出管线的数据源)
-struct LibraryState(Mutex<Vec<MediaCard>>);
+/// 增量扫描的产物(不含缩略,导出/计划用)
+#[derive(Clone)]
+struct ScannedMedia {
+    id: i64,
+    path: String,
+    filename: String,
+    duration: f64,
+}
 
 fn list_mp4s(dir: &str) -> Result<Vec<PathBuf>, String> {
     let rd = std::fs::read_dir(dir).map_err(|e| format!("读目录失败:{e}"))?;
@@ -123,61 +123,21 @@ fn list_thumb_files(dir: &Path) -> Vec<String> {
     names
 }
 
-/// 已有缩略目录且文件数达标则复用;否则抽帧生成
-fn ensure_thumbs(
-    db: &Library,
-    id: i64,
-    src: &Path,
-    lrf_path: &Option<String>,
-    duration: f64,
-    cached_dir: Option<String>,
-) -> Result<(String, Vec<String>), String> {
-    let want = filmstrip_count(duration);
-    if let Some(td) = cached_dir {
-        let files = list_thumb_files(Path::new(&td));
-        if files.len() >= 4 {
-            return Ok((td, files));
-        }
-    }
-    let key = fnv1a_hex(&format!(
-        "{}|{}|{}",
-        src.to_string_lossy(),
-        src.metadata().map(|m| m.len()).unwrap_or(0),
-        mtime_secs(src)
-    ));
-    let root = tolive_home().join("thumbs").join(&key);
-    let source: PathBuf = lrf_path.as_ref().map(PathBuf::from).unwrap_or_else(|| src.to_path_buf());
-    let paths = extract_filmstrip(&source, want, &root, duration)
-        .map_err(|e| format!("缩略条生成失败({}):{e}", src.file_name().unwrap_or_default().to_string_lossy()))?;
-    let dir_str = root.to_string_lossy().into_owned();
-    db.set_thumb_dir(id, &dir_str)?;
-    let thumbs = paths.iter().map(|p| p.to_string_lossy().into_owned()).collect();
-    Ok((dir_str, thumbs))
-}
-
-#[tauri::command]
-fn scan_dir(app: AppHandle, dir: String, state: State<LibraryState>) -> Result<Vec<MediaCard>, String> {
-    let files = list_mp4s(&dir)?;
-    let total = files.len();
-    if total == 0 {
-        *state.0.lock().unwrap() = vec![];
-        return Ok(vec![]);
-    }
-    let db = Library::open()?;
+/// 增量扫描:path + size + mtime 命中即复用(不再 ffprobe,D14)。
+/// 缩略条不在此生成——那是素材库展示的事,导出/计划不需要等它。
+fn scan_records(db: &Library, dir: &str) -> Result<Vec<ScannedMedia>, String> {
+    let files = list_mp4s(dir)?;
     let dir_hash = fnv1a_hex(&format!("dir|{dir}"));
-    let mut cards: Vec<MediaCard> = Vec::with_capacity(total);
-    for (done, p) in files.iter().enumerate() {
+    let mut out = Vec::with_capacity(files.len());
+    for p in &files {
         let path_str = p.to_string_lossy().into_owned();
         let filename = p.file_name().unwrap().to_string_lossy().into_owned();
         let size = p.metadata().map(|m| m.len() as i64).unwrap_or(0);
         let mtime = mtime_secs(p);
 
-        // 增量:path + size + mtime 命中即复用(不再 ffprobe,D14)
-        let (id, duration, lrf_path, cached_thumbs) = match db.find_media(&path_str)? {
-            Some(r)
-                if r.size == size && r.mtime == mtime && r.duration > 0.0 =>
-            {
-                (r.id, r.duration, r.lrf_path, r.thumb_dir)
+        let (id, duration, lrf_path) = match db.find_media(&path_str)? {
+            Some(r) if r.size == size && r.mtime == mtime && r.duration > 0.0 => {
+                (r.id, r.duration, r.lrf_path)
             }
             _ => {
                 let d = probe_duration(p).unwrap_or(0.0);
@@ -194,38 +154,22 @@ fn scan_dir(app: AppHandle, dir: String, state: State<LibraryState>) -> Result<V
                     ..Default::default()
                 };
                 let id = db.upsert_media(&rec)?;
-                (id, d, lrf, None)
+                (id, d, lrf)
             }
         };
-
-        let (thumb_dir, thumbs) =
-            ensure_thumbs(&db, id, p, &lrf_path, duration, cached_thumbs)?;
-        let _ = thumb_dir;
-
-        cards.push(MediaCard {
+        out.push(ScannedMedia {
             id,
             path: path_str,
             filename,
             duration,
-            lrf: lrf_path.is_some(),
-            thumbs,
         });
-        let _ = app.emit(
-            "scan-progress",
-            Progress {
-                done: done + 1,
-                total,
-                filename: cards.last().unwrap().filename.clone(),
-            },
-        );
+        let _ = lrf_path;
     }
-    *state.0.lock().unwrap() = cards.clone();
-    Ok(cards)
+    Ok(out)
 }
 
-/// 参数唯一真值在 `~/.tolive/settings.json`(dev-decisions D15)
 fn quick_params() -> QuickParams {
-    let s = tolive_core::settings::Settings::load();
+    let s = Settings::load();
     QuickParams {
         window_w: s.window_w,
         jitter: s.jitter,
@@ -238,49 +182,107 @@ fn quick_params() -> QuickParams {
     }
 }
 
+/// 素材库:增量扫描 + 缩略条(已缓存的复用,缺的现做),逐文件回报进度
 #[tauri::command]
-fn get_settings() -> tolive_core::settings::Settings {
-    tolive_core::settings::Settings::load()
+fn scan_dir(app: AppHandle, dir: String) -> Result<Vec<MediaCard>, String> {
+    if dir.is_empty() {
+        return Err("请先选择源目录".into());
+    }
+    let db = Library::open()?;
+    let records = scan_records(&db, &dir)?;
+    let total = records.len();
+    let mut cards: Vec<MediaCard> = Vec::with_capacity(total);
+    for (idx, r) in records.iter().enumerate() {
+        let lrf = find_lrf(Path::new(&r.path));
+        let cached = db.find_media(&r.path)?.and_then(|m| m.thumb_dir);
+        let thumbs = match cached {
+            Some(td) if list_thumb_files(Path::new(&td)).len() >= 4 => {
+                list_thumb_files(Path::new(&td))
+            }
+            _ => {
+                let key = fnv1a_hex(&format!(
+                    "{}|{}|{}",
+                    r.path,
+                    Path::new(&r.path).metadata().map(|m| m.len()).unwrap_or(0),
+                    {
+                        let p = Path::new(&r.path);
+                        p.metadata()
+                            .ok()
+                            .and_then(|m| m.modified().ok())
+                            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                            .map(|d| d.as_secs() as i64)
+                            .unwrap_or(0)
+                    }
+                ));
+                let root = tolive_home().join("thumbs").join(&key);
+                let source: PathBuf =
+                    lrf.as_ref().map(PathBuf::from).unwrap_or_else(|| PathBuf::from(&r.path));
+                let want = filmstrip_count(r.duration);
+                let paths = extract_filmstrip(&source, want, &root, r.duration).map_err(|e| {
+                    format!("缩略条生成失败({}):{e}", r.filename)
+                })?;
+                let dir_str = root.to_string_lossy().into_owned();
+                db.set_thumb_dir(r.id, &dir_str)?;
+                paths
+                    .iter()
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .collect()
+            }
+        };
+        cards.push(MediaCard {
+            id: r.id,
+            path: r.path.clone(),
+            filename: r.filename.clone(),
+            duration: r.duration,
+            lrf: lrf.is_some(),
+            thumbs,
+        });
+        let _ = app.emit(
+            "scan-progress",
+            Progress {
+                done: idx + 1,
+                total,
+                filename: r.filename.clone(),
+            },
+        );
+    }
+    Ok(cards)
 }
 
 #[tauri::command]
-fn save_settings(
-    settings: tolive_core::settings::Settings,
-) -> Result<tolive_core::settings::Settings, String> {
-    settings.save()?;
-    Ok(settings)
-}
-
-#[tauri::command]
-fn reset_settings() -> tolive_core::settings::Settings {
-    let s = tolive_core::settings::Settings::default();
-    s.save().ok();
-    s
-}
-
-#[tauri::command]
-fn plan_quick(req: QuickRequest) -> Result<RulePreview, String> {
-    let files = list_mp4s(&req.src_dir)?;
+fn plan_quick() -> Result<RulePreview, String> {
+    let s = Settings::load();
+    if s.src_dir.is_empty() {
+        return Err("请先在设置中选择源目录".into());
+    }
+    let db = Library::open()?;
+    let records = scan_records(&db, &s.src_dir)?;
     let params = quick_params();
     let mut rng = XorShift64::new(RNG_SEED);
     let mut pv = RulePreview::default();
-    for p in files {
-        let Some(d) = probe_duration(&p) else { continue };
+    for r in records {
+        if r.duration <= 0.0 {
+            continue;
+        }
         pv.media_total += 1;
-        let name = p.file_name().unwrap().to_string_lossy().into_owned();
-        match pick(&MediaInfo::new(d), &params, &mut rng, &mut Probes::none()) {
-            PickOutcome::SkippedTooShort => pv.skipped.push(name),
+        match pick(
+            &MediaInfo::new(r.duration),
+            &params,
+            &mut rng,
+            &mut Probes::none(),
+        ) {
+            PickOutcome::SkippedTooShort => pv.skipped.push(r.filename),
             PickOutcome::Picked { cliplets, degraded } => {
                 pv.cliplet_total += cliplets.len();
                 if degraded {
-                    pv.degraded.push(name.clone());
+                    pv.degraded.push(r.filename.clone());
                 } else {
                     pv.normal += 1;
                 }
                 if pv.samples.len() < 3 {
                     pv.samples.push(SampleRow {
-                        filename: name,
-                        duration: d,
+                        filename: r.filename,
+                        duration: r.duration,
                         centers: cliplets.iter().map(|c| c.center_t).collect(),
                     });
                 }
@@ -291,45 +293,47 @@ fn plan_quick(req: QuickRequest) -> Result<RulePreview, String> {
 }
 
 #[tauri::command]
-async fn export_quick(
-    app: AppHandle,
-    req: QuickRequest,
-    state: State<'_, LibraryState>,
-) -> Result<ExportReport, String> {
-    let media = state.0.lock().unwrap().clone();
-    if media.is_empty() {
-        return Err("请先扫描源目录".into());
-    }
-    tauri::async_runtime::spawn_blocking(move || run_export(app, req, media))
+async fn export_quick(app: AppHandle) -> Result<ExportReport, String> {
+    tauri::async_runtime::spawn_blocking(move || run_export(app))
         .await
         .map_err(|e| format!("导出线程失败:{e}"))?
 }
 
-/// vivo 配对导出(D13)并落库(§10.1 cliplet,导出记录页数据源)
-fn run_export(
-    app: AppHandle,
-    req: QuickRequest,
-    media: Vec<MediaCard>,
-) -> Result<ExportReport, String> {
-    std::fs::create_dir_all(&req.export_dir).map_err(|e| format!("建导出目录失败:{e}"))?;
-    let out_dir = Path::new(&req.export_dir);
+/// vivo 配对导出(D13):自带增量扫描 → 选段 → 落库
+fn run_export(app: AppHandle) -> Result<ExportReport, String> {
+    let s = Settings::load();
+    if s.src_dir.is_empty() {
+        return Err("请先在设置中选择源目录".into());
+    }
+    if s.export_dir.is_empty() {
+        return Err("请先在设置中选择导出目录".into());
+    }
+    std::fs::create_dir_all(&s.export_dir).map_err(|e| format!("建导出目录失败:{e}"))?;
+    let out_dir = Path::new(&s.export_dir);
     let db = Library::open()?;
+    let records = scan_records(&db, &s.src_dir)?;
+    if records.is_empty() {
+        return Err("源目录里没有 MP4".into());
+    }
     let params = quick_params();
     let mut rng = XorShift64::new(RNG_SEED);
 
     // 先把全部选段算完:预览卡数字与实跑严格一致(§14.1)
-    let mut planned: Vec<(MediaCard, Vec<Cliplet>)> = Vec::new();
+    let mut planned: Vec<(ScannedMedia, Vec<Cliplet>)> = Vec::new();
     let mut total = 0usize;
-    for m in &media {
-        let out = pick(&MediaInfo::new(m.duration), &params, &mut rng, &mut Probes::none());
+    for r in &records {
+        if r.duration <= 0.0 {
+            continue;
+        }
+        let out = pick(&MediaInfo::new(r.duration), &params, &mut rng, &mut Probes::none());
         if let PickOutcome::Picked { cliplets, .. } = out {
             total += cliplets.len();
-            planned.push((m.clone(), cliplets));
+            planned.push((r.clone(), cliplets));
         }
     }
 
     let mut report = ExportReport {
-        output_dir: req.export_dir.clone(),
+        output_dir: s.export_dir.clone(),
         ..Default::default()
     };
     let mut done = 0usize;
@@ -370,6 +374,24 @@ fn recent_exports(limit: i64) -> Result<Vec<tolive_core::db::ExportRow>, String>
 }
 
 #[tauri::command]
+fn get_settings() -> Settings {
+    Settings::load()
+}
+
+#[tauri::command]
+fn save_settings(settings: Settings) -> Result<Settings, String> {
+    settings.save()?;
+    Ok(settings)
+}
+
+#[tauri::command]
+fn reset_settings() -> Settings {
+    let s = Settings::default();
+    s.save().ok();
+    s
+}
+
+#[tauri::command]
 fn open_dir(dir: String) {
     let _ = std::process::Command::new("explorer").arg(&dir).spawn();
 }
@@ -385,7 +407,6 @@ fn now_ms() -> u128 {
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .manage(LibraryState(Mutex::new(vec![])))
         .invoke_handler(tauri::generate_handler![
             scan_dir,
             plan_quick,

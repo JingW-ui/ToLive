@@ -43,6 +43,8 @@
     createdAt: number;
   }
   interface Settings {
+    srcDir: string;
+    exportDir: string;
     windowW: number;
     jitter: number;
     byLength: boolean;
@@ -52,8 +54,6 @@
   type View = "quick" | "picker" | "records" | "settings";
 
   let view = $state<View>("quick");
-  let srcDir = $state("");
-  let exportDir = $state("");
   let settings = $state<Settings | null>(null);
   let draft = $state<Settings | null>(null);
   let saved = $state(false);
@@ -66,6 +66,7 @@
   let report = $state<ExportReport | null>(null);
   let exports = $state<ExportRow[]>([]);
   let errMsg = $state("");
+  let lastScanned = $state("");
 
   $effect(() => {
     const un = listen<Progress>("export-progress", (e) => {
@@ -80,18 +81,27 @@
     };
   });
 
+  // 启动即载入设置
+  $effect(() => {
+    invoke<Settings>("get_settings")
+      .then((s) => (settings = s))
+      .catch((e) => (errMsg = String(e)));
+  });
+
+  // 源目录变化(含启动恢复)→ 自动整理素材库;导出不依赖这一步
+  $effect(() => {
+    const dir = settings?.srcDir ?? "";
+    if (dir && dir !== lastScanned) {
+      lastScanned = dir;
+      doScan();
+    }
+  });
+
   // 进入「导出记录」页时拉取
   $effect(() => {
     if (view === "records") {
       loadExports();
     }
-  });
-
-  // 启动即载入设置(快速页的参数摘要 + 设置页草稿)
-  $effect(() => {
-    invoke<Settings>("get_settings")
-      .then((s) => (settings = s))
-      .catch((e) => (errMsg = String(e)));
   });
 
   // 进入「设置」页时,以已保存值为草稿
@@ -105,6 +115,72 @@
   async function loadSettings() {
     try {
       settings = await invoke<Settings>("get_settings");
+    } catch (e) {
+      errMsg = String(e);
+    }
+  }
+
+  /// 选目录 = 直接写设置(源目录跨模式共用,选一次两边生效)
+  async function pickDir(which: "src" | "out") {
+    const dir = await open({ directory: true, multiple: false });
+    if (typeof dir !== "string" || !settings) return;
+    const next = { ...settings, [which === "src" ? "srcDir" : "exportDir"]: dir };
+    try {
+      settings = await invoke<Settings>("save_settings", { settings: next });
+      saved = false;
+    } catch (e) {
+      errMsg = String(e);
+    }
+  }
+
+  async function doScan() {
+    const dir = settings?.srcDir;
+    if (!dir) return;
+    errMsg = "";
+    preview = null;
+    report = null;
+    cards = [];
+    scanning = true;
+    scanProgress = { done: 0, total: 0, filename: "" };
+    try {
+      cards = await invoke<MediaCard[]>("scan_dir", { dir });
+    } catch (e) {
+      errMsg = String(e);
+    }
+    scanning = false;
+  }
+
+  async function doPlan() {
+    errMsg = "";
+    preview = null;
+    report = null;
+    try {
+      preview = await invoke<RulePreview>("plan_quick");
+    } catch (e) {
+      errMsg = String(e);
+    }
+  }
+
+  async function doExport() {
+    errMsg = "";
+    report = null;
+    exporting = true;
+    progress = { done: 0, total: preview?.clipletTotal ?? 0, filename: "" };
+    try {
+      report = await invoke<ExportReport>("export_quick");
+    } catch (e) {
+      errMsg = String(e);
+    }
+    exporting = false;
+  }
+
+  async function openOutput() {
+    if (report) await invoke("open_dir", { dir: report.outputDir });
+  }
+
+  async function loadExports() {
+    try {
+      exports = await invoke<ExportRow[]>("recent_exports", { limit: 50 });
     } catch (e) {
       errMsg = String(e);
     }
@@ -132,69 +208,6 @@
     }
   }
 
-  async function pickDir(which: "src" | "out") {
-    const dir = await open({ directory: true, multiple: false });
-    if (typeof dir === "string") {
-      if (which === "src") srcDir = dir;
-      else exportDir = dir;
-    }
-  }
-
-  function reqArgs() {
-    return { srcDir, exportDir };
-  }
-
-  async function doScan() {
-    errMsg = "";
-    preview = null;
-    report = null;
-    cards = [];
-    scanning = true;
-    scanProgress = { done: 0, total: 0, filename: "" };
-    try {
-      cards = await invoke<MediaCard[]>("scan_dir", { dir: srcDir });
-    } catch (e) {
-      errMsg = String(e);
-    }
-    scanning = false;
-  }
-
-  async function doPlan() {
-    errMsg = "";
-    preview = null;
-    report = null;
-    try {
-      preview = await invoke<RulePreview>("plan_quick", { req: reqArgs() });
-    } catch (e) {
-      errMsg = String(e);
-    }
-  }
-
-  async function doExport() {
-    errMsg = "";
-    report = null;
-    exporting = true;
-    progress = { done: 0, total: preview?.clipletTotal ?? 0, filename: "" };
-    try {
-      report = await invoke<ExportReport>("export_quick", { req: reqArgs() });
-    } catch (e) {
-      errMsg = String(e);
-    }
-    exporting = false;
-  }
-
-  async function openOutput() {
-    if (report) await invoke("open_dir", { dir: report.outputDir });
-  }
-
-  async function loadExports() {
-    try {
-      exports = await invoke<ExportRow[]>("recent_exports", { limit: 50 });
-    } catch (e) {
-      errMsg = String(e);
-    }
-  }
-
   const pct = $derived(
     progress.total > 0 ? Math.round((progress.done / progress.total) * 100) : 0,
   );
@@ -202,9 +215,6 @@
     scanProgress.total > 0
       ? Math.round((scanProgress.done / scanProgress.total) * 100)
       : 0,
-  );
-  const fmtTime = $derived.by(() => (ts: number) =>
-    new Date(ts * 1000).toLocaleString("zh-CN", { hour12: false }),
   );
 </script>
 
@@ -234,7 +244,7 @@
     </nav>
 
     <div class="foot">
-      <div class="ver">v0.1.0 · M2.5</div>
+      <div class="ver">v0.1.0</div>
       <div class="sub">vivo 同名配对 · D13</div>
     </div>
   </aside>
@@ -243,29 +253,52 @@
     {#if view === "quick"}
       <div class="page-head">
         <h1>快速模式</h1>
-        <div class="sub">无预览 · 规则驱动 · 选三个参数一键到底(PRD §6)</div>
+        <div class="sub">无预览 · 规则驱动 · 选目录,一键导出(PRD §6)</div>
       </div>
 
       <section class="card">
-        <h2>素材</h2>
+        <h2>导出</h2>
         <div class="row">
           <label>源目录</label>
-          <input readonly placeholder="选择含 DJI 视频的文件夹" value={srcDir} />
+          <input
+            readonly
+            placeholder="选择含 DJI 视频的文件夹"
+            value={settings?.srcDir ?? ""}
+          />
           <button onclick={() => pickDir("src")}>选择…</button>
-          <button class="primary" onclick={doScan} disabled={!srcDir || scanning || exporting}>
-            扫描
-          </button>
         </div>
         {#if scanning}
           <progress max={scanProgress.total || 1} value={scanProgress.done}></progress>
           <div class="hint">
-            扫描 / 生成缩略条 {scanProgress.done}/{scanProgress.total} · {scanPct}% ·
+            整理素材库 {scanProgress.done}/{scanProgress.total} · {scanPct}% ·
             <span class="mono">{scanProgress.filename}</span>
           </div>
         {:else if cards.length > 0}
-          <div class="hint">已入库 {cards.length} 个视频 · 仅读元数据,未解码 · 缩略条已缓存</div>
+          <div class="hint">已入库 {cards.length} 个视频 · 导出不依赖整理进度</div>
         {/if}
+        {#if settings && settings.srcDir && !settings.exportDir}
+          <div class="hint">⚠ 尚未设置导出目录——在「设置」中选择一次即可</div>
+        {/if}
+        <div class="row">
+          <span class="grow"></span>
+          <button onclick={doPlan} disabled={scanning || exporting || !settings?.srcDir}>
+            规则预览
+          </button>
+          <button
+            class="primary"
+            onclick={doExport}
+            disabled={
+              scanning || exporting || !settings?.srcDir || !settings?.exportDir
+            }
+          >
+            开始导出
+          </button>
+        </div>
       </section>
+
+      {#if errMsg}
+        <div class="card error">⚠ {errMsg}</div>
+      {/if}
 
       {#if cards.length > 0}
         <section class="card">
@@ -287,38 +320,6 @@
             {/each}
           </div>
         </section>
-      {/if}
-
-      <section class="card">
-        <h2>导出</h2>
-        <div class="row">
-          <label>导出目录</label>
-          <input readonly placeholder="动图将落在此目录" value={exportDir} />
-          <button onclick={() => pickDir("out")}>选择…</button>
-        </div>
-        {#if settings}
-          <div class="hint">
-            当前参数:窗宽 {settings.windowW.toFixed(1)}s · Δ{settings.jitter.toFixed(1)} ·
-            {settings.byLength
-              ? `按长度递增(封顶 ${settings.maxN})`
-              : "固定 3 张"} · 在「设置」中修改
-          </div>
-        {/if}
-        <div class="row">
-          <span class="grow"></span>
-          <button onclick={doPlan} disabled={!srcDir || scanning || exporting}>规则预览</button>
-          <button
-            class="primary"
-            onclick={doExport}
-            disabled={!srcDir || !exportDir || scanning || exporting}
-          >
-            开始导出
-          </button>
-        </div>
-      </section>
-
-      {#if errMsg}
-        <div class="card error">⚠ {errMsg}</div>
       {/if}
 
       {#if preview}
@@ -380,12 +381,70 @@
           </div>
         </section>
       {/if}
-    {:else if view === "settings"}
+    {:else if view === "picker"}
+      <div class="page-head">
+        <h1>人工精选</h1>
+        <div class="sub">Mimo 手感 · 时间轴打点 · 跨视频批量交付(PRD §7)</div>
+      </div>
+      <div class="placeholder">
+        <div class="ph-icon">🎯</div>
+        <h2>随 M3 里程碑到来</h2>
+        <p>
+          与快速模式共用源目录:{settings?.srcDir || "(未选择)"}——选一次,两边生效。
+        </p>
+        <p>时间轴 J/K/L 逐帧、落旗标窗、标废段、tolive.json 持久化,然后批量进画廊导出。</p>
+      </div>
+    {:else if view === "records"}
+      <div class="page-head">
+        <h1>导出记录</h1>
+        <div class="sub">SQLite 库(PRD §10.1)· 最近 50 条 · 可复查</div>
+      </div>
+      <section class="card">
+        {#if exports.length === 0}
+          <div class="hint">还没有导出记录——去快速模式跑一批。</div>
+        {:else}
+          <table>
+            <thead>
+              <tr>
+                <th>时间</th>
+                <th>源视频</th>
+                <th>中心</th>
+                <th>窗宽</th>
+              </tr>
+            </thead>
+            <tbody>
+              {#each exports as x (x.id)}
+                <tr>
+                  <td class="mono">{new Date(x.createdAt * 1000).toLocaleString("zh-CN", { hour12: false })}</td>
+                  <td class="mono" title={x.exportPath}>{x.mediaFilename}</td>
+                  <td class="mono">T{x.centerT.toFixed(3)}</td>
+                  <td class="mono">{x.windowW.toFixed(1)}s</td>
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+        {/if}
+      </section>
+    {:else}
       <div class="page-head">
         <h1>设置</h1>
-        <div class="sub">导出参数 · 保存后立即生效 · 重启保留,恢复默认才回厂(PRD §14.1)</div>
+        <div class="sub">目录与导出参数 · 保存后立即生效 · 重启保留,恢复默认才回厂(PRD §14.1)</div>
       </div>
       {#if draft}
+        <section class="card">
+          <h2>目录</h2>
+          <div class="row">
+            <label>源目录</label>
+            <input readonly value={draft.srcDir} placeholder="快速模式与人工精选共用" />
+            <button onclick={() => pickDir("src")}>选择…</button>
+          </div>
+          <div class="row">
+            <label>导出目录</label>
+            <input readonly value={draft.exportDir} placeholder="动图将落在此目录" />
+            <button onclick={() => pickDir("out")}>选择…</button>
+          </div>
+          <div class="hint">源目录跨模式共用:这里选一次,快速模式与人工精选同步生效。</div>
+        </section>
         <section class="card">
           <h2>快速模式参数</h2>
           <div class="row">
@@ -435,47 +494,6 @@
           <li>vivo:同名配对(D13)· JPEG + MP4 · H.264 Constrained Baseline · 双端实况凭据</li>
           <li>苹果实况(HEIC + MOV)与 GCamera 单文件(小米/三星)随后续里程碑接入</li>
         </ul>
-      </section>
-    {:else if view === "picker"}
-      <div class="page-head">
-        <h1>人工精选</h1>
-        <div class="sub">Mimo 手感 · 时间轴打点 · 跨视频批量交付(PRD §7)</div>
-      </div>
-      <div class="placeholder">
-        <div class="ph-icon">🎯</div>
-        <h2>随 M3 里程碑到来</h2>
-        <p>时间轴 J/K/L 逐帧、落旗标窗、标废段、tolive.json 持久化,然后批量进画廊导出。</p>
-      </div>
-    {:else}
-      <div class="page-head">
-        <h1>导出记录</h1>
-        <div class="sub">SQLite 库(PRD §10.1)· 最近 50 条 · 可复查</div>
-      </div>
-      <section class="card">
-        {#if exports.length === 0}
-          <div class="hint">还没有导出记录——去快速模式跑一批。</div>
-        {:else}
-          <table>
-            <thead>
-              <tr>
-                <th>时间</th>
-                <th>源视频</th>
-                <th>中心</th>
-                <th>窗宽</th>
-              </tr>
-            </thead>
-            <tbody>
-              {#each exports as x (x.id)}
-                <tr>
-                  <td class="mono">{fmtTime(x.createdAt)}</td>
-                  <td class="mono" title={x.exportPath}>{x.mediaFilename}</td>
-                  <td class="mono">T{x.centerT.toFixed(3)}</td>
-                  <td class="mono">{x.windowW.toFixed(1)}s</td>
-                </tr>
-              {/each}
-            </tbody>
-          </table>
-        {/if}
       </section>
     {/if}
   </main>
@@ -618,12 +636,13 @@
     min-width: 240px;
   }
 
-  .params span {
+  .params span,
+  .card > .row span {
     color: rgba(255, 255, 255, 0.45);
     font-size: 13px;
   }
 
-  .params .inline {
+  .inline {
     display: flex;
     align-items: center;
     gap: 6px;
@@ -631,8 +650,14 @@
     color: rgba(255, 255, 255, 0.75);
   }
 
-  .params select {
-    width: 84px;
+  .inline input[type="checkbox"] {
+    width: auto;
+    min-width: 0;
+    flex: none;
+  }
+
+  select {
+    width: 90px;
   }
 
   .grow {
@@ -795,7 +820,7 @@
   }
 
   .placeholder p {
-    max-width: 420px;
+    max-width: 460px;
     font-size: 13px;
     line-height: 1.8;
   }

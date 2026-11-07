@@ -12,6 +12,10 @@ use crate::db::tolive_home;
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
+    /// 源目录(快速模式与人工精选共用,D15 round2)
+    pub src_dir: String,
+    /// 导出目录
+    pub export_dir: String,
     /// 窗宽 W(秒),2.0 / 3.0 / 4.0
     pub window_w: f64,
     /// 抖动 Δ(秒),0.0 ~ 1.5
@@ -25,6 +29,8 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            src_dir: String::new(),
+            export_dir: String::new(),
             window_w: 3.0,
             jitter: 0.6,
             by_length: false,
@@ -91,6 +97,8 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("tolive_settings_test_{}", std::process::id()));
         let p = dir.join("settings.json");
         let mut s = Settings {
+            src_dir: String::new(),
+            export_dir: String::new(),
             window_w: 9.9, // 非法 → 收敛到 4.0
             jitter: 2.0,   // 非法 → 收敛到 1.5
             by_length: true,
