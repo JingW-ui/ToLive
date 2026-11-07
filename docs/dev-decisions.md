@@ -74,3 +74,16 @@ PRD 只跳过 T<3.0;当 3.0 ≤ T < W(如 W=4、T=3.5)时窗装不下 → **整�
 PRD §9.2.1 / §14.3 写「`MicroVideoOffset` 必须等于封面 JPEG 的实际字节数」——与 Google MicroVideo 规范相反。规范语义:offset 是**从文件尾回退到视频起点的距离**,等于**追加视频段的字节数**(本实现零 padding,二者严格相等);相册按 `video_start = file_size − MicroVideoOffset` 定位。若按 PRD 字面写成封面长度,回退定位会落进视频内部,真机表现为「长按无反应/黑屏」。依据:Android Motion Photo Format(GCamera/MicroVideo)规范语义;lutao043/MotionPhotoConverter README 的「两条定位规则」描述(MVIMG 尾部回退规则从 EOF 起算);合成器 fuzz 的 compose/split 自洽性检查在 PRD 语义下必然失败(NoEoi)。
 
 **裁定**:实现按规范写 `offset = 视频段字节数`;`split_motion_photo_jpg` 的回退定位与之自洽;fuzz 断言改为 `offset == video_len`;PRD §9.2.1 / §14.3 的措辞随 v0.4 修订。真机验证(vivo S15)以此语义为准。
+
+## D12 · 真机 round1:vivo S15 全静态,分析与 v2 措施(2026-11-07)
+
+**现象**:v1 验证包(9 张,HEVC passthrough)在 vivo S15 相册全部只显示静态图,无一可长按播放。全量失败指向**识别层**,而非个别样本编码。
+
+**嫌疑按序**:
+1. **offset 前导零补齐**(`0008483766`):10 字节占位符等宽替换的副产品;若读取端按 base-0 解析数字,前导零被判为八进制、遇 8/9 解析失败 → 视为无视频。真机/参考实现一律写无填充十进制。
+2. vivo 相册的实际识别依据与公开格式(GCamera/mpv2)存在私有差异(如 XMP 属性形式、前缀字面量、私有标记):需 **vivo 相机自产动态照片**做字节级对照(`examples/inspect_motion_photo.rs` 为对照工具)。
+3. 内嵌 HEVC 在动图播放管线的兼容性:H.264 对照组留待 round2(单变量 bisect)。
+
+**v2 措施(仅动嫌疑 1,单变量)**:删除占位符机制——D11 勘误后 offset = 视频段长度,合成前已知,XMP 直接写**无填充十进制**。重新生成 v2 验证包。
+
+**对照样本征集**:请用户用 vivo 相机开「动态照片」拍一张,USB 拷到 PC(目录待定),用 inspect 工具做字节级 diff,以真机格式为准修正 XMP。

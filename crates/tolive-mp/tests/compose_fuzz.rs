@@ -151,14 +151,10 @@ fn insert_rejects_oversized_xmp() {
 }
 
 #[test]
-fn xmp_tokens_roundtrip_in_packet() {
-    // 模板三占位符各自唯一、等宽 10 字节 —— patch 的前提
-    let packet = xmp::build_motion_xmp();
-    for token in [
-        xmp::TOKEN_MICRO_VIDEO_OFFSET,
-        xmp::TOKEN_MOTION_PHOTO_OFFSET,
-        xmp::TOKEN_ITEM_LENGTH,
-    ] {
-        assert_eq!(packet.windows(10).filter(|w| *w == token).count(), 1);
-    }
+fn xmp_values_written_unpadded() {
+    // D12:数值无填充十进制,防 base-0 解析把前导零当八进制
+    let packet = xmp::build_motion_xmp(8_483_766);
+    let s = String::from_utf8(packet).unwrap();
+    assert!(s.contains("<GCamera:MicroVideoOffset>8483766</GCamera:MicroVideoOffset>"));
+    assert!(!s.contains("0008483766"));
 }

@@ -1,9 +1,8 @@
 //! 安卓动态照片合成:封面 JPEG + 注入 XMP + 尾部追加 MP4,单文件输出(PRD §9.2)。
 //!
-//! `MicroVideoOffset` / `Item:Length` 用实测字节数原位替换 XMP 占位符。
 //! `MicroVideoOffset` = 从文件尾回退到视频起点的距离 = 视频段字节数(Google 规范语义,
-//! PRD §9.2.1 字面主张「等于封面字节数」系勘误,见 dev-decisions D11)。
-//! 视频段紧跟 JPEG EOI,不加黑帧也不加对齐填充(§9.2.2 小米探针约束)。
+//! PRD §9.2.1 字面主张「等于封面字节数」系勘误,见 dev-decisions D11);合成前已知,
+//! 以无填充十进制直接写入(D12)。视频段紧跟 JPEG EOI,不加黑帧也不加对齐填充(§9.2.2)。
 
 use std::ops::Range;
 
@@ -29,12 +28,6 @@ pub enum ComposeError {
     BadOffset,
     /// 视频段为空
     EmptyVideo,
-    /// 占位符在 XMP 中未找到
-    TokenNotFound,
-    /// 占位符出现多于一次(会替换错)
-    TokenDuplicated,
-    /// 占位符与替换值宽度不一致
-    TokenWidthMismatch,
 }
 
 impl std::fmt::Display for ComposeError {
@@ -48,9 +41,6 @@ impl std::fmt::Display for ComposeError {
             ComposeError::OffsetFieldMissing => "XMP 中缺少 MicroVideoOffset",
             ComposeError::BadOffset => "MicroVideoOffset 与文件结构矛盾",
             ComposeError::EmptyVideo => "视频段为空",
-            ComposeError::TokenNotFound => "XMP 占位符未找到",
-            ComposeError::TokenDuplicated => "XMP 占位符出现多次",
-            ComposeError::TokenWidthMismatch => "占位符与替换值宽度不一致",
         };
         f.write_str(s)
     }
@@ -68,25 +58,9 @@ pub fn compose_motion_photo_jpg(
     if video_mp4.is_empty() {
         return Err(ComposeError::EmptyVideo);
     }
-    let InjectedJpeg { data, xmp_range } =
-        jpeg::insert_xmp_app1(cover_jpeg, &xmp::build_motion_xmp())?;
-    let mut data = data;
-    // MicroVideoOffset 语义(dev-decisions D11 勘误):从文件尾回退到视频起点的距离
-    // = 追加视频段的字节数(零 padding 时严格相等);相册按 video_start = size − offset 定位
-    let video_s = format!("{:010}", video_mp4.len());
-    patch_token(
-        &mut data,
-        xmp_range.clone(),
-        xmp::TOKEN_MICRO_VIDEO_OFFSET,
-        video_s.as_bytes(),
-    )?;
-    patch_token(
-        &mut data,
-        xmp_range.clone(),
-        xmp::TOKEN_MOTION_PHOTO_OFFSET,
-        video_s.as_bytes(),
-    )?;
-    patch_token(&mut data, xmp_range, xmp::TOKEN_ITEM_LENGTH, video_s.as_bytes())?;
+    // offset = 视频段字节数(EOF 回退语义,D11),合成前已知 → 无填充十进制直写(D12)
+    let xmp_packet = xmp::build_motion_xmp(video_mp4.len());
+    let InjectedJpeg { mut data, .. } = jpeg::insert_xmp_app1(cover_jpeg, &xmp_packet)?;
     data.extend_from_slice(video_mp4);
     Ok(data)
 }
@@ -97,8 +71,8 @@ pub fn split_motion_photo_jpg(jpg: &[u8]) -> Result<(Vec<u8>, Vec<u8>), ComposeE
         return Err(ComposeError::NotAJpeg);
     }
     let xmp_range = jpeg::find_xmp_packet(jpg)?;
-    let offset =
-        find_dec_after(jpg, &xmp_range, b"<GCamera:MicroVideoOffset>").ok_or(ComposeError::OffsetFieldMissing)?;
+    let offset = find_dec_after(jpg, &xmp_range, b"<GCamera:MicroVideoOffset>")
+        .ok_or(ComposeError::OffsetFieldMissing)?;
     if offset == 0 || offset > jpg.len() - 2 {
         return Err(ComposeError::BadOffset);
     }
@@ -124,25 +98,6 @@ fn find_dec_after(jpg: &[u8], range: &Range<usize>, tag: &[u8]) -> Option<usize>
         return None;
     }
     std::str::from_utf8(&scope[start..end]).ok()?.parse().ok()
-}
-
-/// 在 `range` 内定位唯一占位符并原位覆写为等宽十进制值
-fn patch_token(
-    data: &mut [u8],
-    range: Range<usize>,
-    token: &[u8],
-    value: &[u8],
-) -> Result<(), ComposeError> {
-    if value.len() != token.len() {
-        return Err(ComposeError::TokenWidthMismatch);
-    }
-    let scope = &mut data[range];
-    let pos = find(scope, token).ok_or(ComposeError::TokenNotFound)?;
-    if find(&scope[pos + token.len()..], token).is_some() {
-        return Err(ComposeError::TokenDuplicated);
-    }
-    scope[pos..pos + value.len()].copy_from_slice(value);
-    Ok(())
 }
 
 pub(crate) fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
