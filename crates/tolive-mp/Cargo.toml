@@ -6,6 +6,6 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+tolive-core = { path = "../tolive-core" }
 
 [dev-dependencies]
-tolive-core = { path = "../tolive-core" }

@@ -37,6 +37,8 @@
     jitter: number;
     byLength: boolean;
     maxN: number;
+    skipBlack: boolean;
+    findSharpest: boolean;
   }
   interface LogLine {
     id: number;
@@ -74,8 +76,15 @@
     lrfPath: string | null;
     thumbs: string[];
   }
+  interface GalleryItem {
+    src: string;
+    filename: string;
+    flag: Flag;
+    thumb: string | null;
+    selected: boolean;
+  }
 
-  type View = "quick" | "picker" | "records" | "logs" | "settings";
+  type View = "quick" | "picker" | "gallery" | "records" | "logs" | "settings";
 
   let view = $state<View>("quick");
   let settings = $state<Settings | null>(null);
@@ -105,6 +114,11 @@
   let undoStack: Flag[][] = [];
   let redoStack: Flag[][] = [];
   let saveTimer: ReturnType<typeof setTimeout> | null = null;
+
+  // —— 画廊(Screen C,M4)——
+  let galleryItems = $state<GalleryItem[]>([]);
+  let galleryLabel = $state("");
+  let galleryBusy = $state(false);
 
   let log = $state<LogLine[]>([]);
   let logSeq = 0;
@@ -478,6 +492,9 @@
       seekTo(curTime + 1 / fps);
     } else if (e.key === "m" && !e.shiftKey) {
       addFlagAt(curTime);
+    } else if (e.key === "f" || e.key === "F") {
+      e.preventDefault();
+      if (selId) doSharpest(selId);
     } else if (e.key === "M") {
       if (selId) toggleJunk(selId);
     } else if (e.key === "Delete" || e.key === "Backspace") {
@@ -537,41 +554,18 @@
     }
   });
 
-  async function exportFlagList(list: FlaggedMedia[], label: string) {
-    const items = list.flatMap((m) =>
-      m.flags.filter((f) => !f.marked_junk).map((f) => ({ src: m.path, f })),
-    );
-    if (!items.length) {
-      appendLog("没有可导出的旗标(标废已跳过)", "warn");
-      return;
-    }
-    appendLog(`${label}:开始导出 ${items.length} 张…`);
-    let ok = 0;
-    for (const it of items) {
-      try {
-        const p = await invoke<string>("export_cliplet", {
-          src: it.src,
-          center: it.f.center_t,
-          start: it.f.start_t,
-          end: it.f.end_t,
-          mode: 1,
-        });
-        ok++;
-        appendLog(`✓ ${p}`, "ok");
-      } catch (e) {
-        appendLog(String(e), "err");
-      }
-    }
-    appendLog(
-      `${label} 完成:成功 ${ok} · 失败 ${items.length - ok}`,
-      items.length - ok > 0 ? "warn" : "ok",
-    );
-  }
-
-  function exportCurrentFlags() {
+  function openCurrentGallery() {
     if (!pm) return;
-    exportFlagList(
-      [{ path: pm.path, filename: pm.filename, duration: pm.duration, flags }],
+    openGallery(
+      [
+        {
+          src: pm.path,
+          filename: pm.filename,
+          duration: pm.duration,
+          flags,
+          thumbs: pm.thumbs,
+        },
+      ],
       "本片旗标",
     );
   }
@@ -581,7 +575,125 @@
     if (!dir) return;
     try {
       const list = await invoke<FlaggedMedia[]>("all_flags", { dir });
-      await exportFlagList(list, "全部旗标");
+      openGallery(
+        list.map((m) => ({
+          src: m.path,
+          filename: m.filename,
+          duration: m.duration,
+          flags: m.flags,
+          thumbs: [] as string[],
+        })),
+        "全部旗标",
+      );
+    } catch (e) {
+      appendLog(String(e), "err");
+    }
+  }
+
+  // —— 画廊(Screen C,M4):精选批量导出的强制预审 ——
+
+  function nearestThumb(duration: number, thumbs: string[], center: number): string | null {
+    if (!thumbs.length) return null;
+    const i = Math.min(
+      thumbs.length - 1,
+      Math.max(0, Math.round((center / Math.max(duration, 0.1)) * thumbs.length)),
+    );
+    return thumbs[i] ?? null;
+  }
+
+  function openGallery(
+    list: {
+      src: string;
+      filename: string;
+      duration: number;
+      flags: Flag[];
+      thumbs?: string[];
+    }[],
+    label: string,
+  ) {
+    const items: GalleryItem[] = list.flatMap((m) =>
+      m.flags
+        .filter((f) => !f.marked_junk)
+        .map((f) => ({
+          src: m.src,
+          filename: m.filename,
+          flag: f,
+          thumb: nearestThumb(m.duration, m.thumbs ?? [], f.center_t),
+          selected: true,
+        })),
+    );
+    if (!items.length) {
+      appendLog("没有可导出的旗标(标废已跳过)", "warn");
+      return;
+    }
+    galleryItems = items;
+    galleryLabel = label;
+    view = "gallery";
+    appendLog(`${label}:进入画廊预览 ${items.length} 张`);
+  }
+
+  const selectedCount = $derived(galleryItems.filter((g) => g.selected).length);
+
+  function toggleGalleryAll() {
+    const allOn = galleryItems.every((g) => g.selected);
+    galleryItems = galleryItems.map((g) => ({ ...g, selected: !allOn }));
+  }
+
+  function removeGallerySelected() {
+    galleryItems = galleryItems.filter((g) => !g.selected);
+  }
+
+  async function confirmGalleryExport() {
+    const items = galleryItems.filter((g) => g.selected);
+    if (!items.length || galleryBusy) return;
+    galleryBusy = true;
+    appendLog(`画廊确认:开始导出 ${items.length} 张…`);
+    let ok = 0;
+    for (const g of items) {
+      try {
+        const p = await invoke<string>("export_cliplet", {
+          src: g.src,
+          center: g.flag.center_t,
+          start: g.flag.start_t,
+          end: g.flag.end_t,
+          mode: 1,
+        });
+        ok++;
+        appendLog(`✓ ${p}`, "ok");
+      } catch (e) {
+        appendLog(String(e), "err");
+      }
+    }
+    appendLog(
+      `画廊导出完成:成功 ${ok} · 失败 ${items.length - ok}`,
+      items.length - ok > 0 ? "warn" : "ok",
+    );
+    galleryItems = galleryItems.filter((g) => !g.selected);
+    galleryBusy = false;
+  }
+
+  async function doSharpest(id: string) {
+    const f = flags.find((x) => x.id === id);
+    if (!f || !pm) return;
+    const radius = 1.5; // 精选模式 ±1.5s(PRD §6.4)
+    appendLog(`⚡ 寻清晰帧:以 ${f.center_t.toFixed(3)}s 为中心 ±${radius}s 采样…`);
+    try {
+      const [nc, v] = await invoke<[number, number]>("find_sharpest", {
+        src: pm.path,
+        center: f.center_t,
+        radius,
+      });
+      pushUndo();
+      const w = winOf(nc);
+      commit(
+        flags.map((x) =>
+          x.id === id
+            ? { ...x, center_t: nc, start_t: w.start, end_t: w.end, cover_from: "sharpest" }
+            : x,
+        ),
+      );
+      seekTo(nc);
+      appendLog(`⚡ 峰值方差 ${v.toFixed(0)} → 中心 ${nc.toFixed(3)}s`);
     } catch (e) {
       appendLog(String(e), "err");
     }
@@ -730,7 +842,8 @@
             <span class="grow"></span>
             <button onclick={undoPicker} disabled={!undoStack.length}>撤销</button>
             <button onclick={redoPicker} disabled={!redoStack.length}>重做</button>
-            <button class="primary" onclick={exportCurrentFlags}>
+            <button onclick={() => selId && doSharpest(selId)} disabled={!selId}>⚡ 寻清晰</button>
+            <button class="primary" onclick={openCurrentGallery}>
               导出本片旗标({flags.filter((f) => !f.marked_junk).length})
             </button>
           </div>
@@ -871,6 +984,49 @@
             </div>
           {/if}
         {/if}
+      {:else if view === "gallery"}
+        <div class="page-head galleryhead">
+          <h1>画廊 · {galleryLabel}</h1>
+          <span class="count">{selectedCount}/{galleryItems.length} 已选</span>
+          <span class="grow"></span>
+          <button onclick={toggleGalleryAll}>全选/反选</button>
+          <button onclick={removeGallerySelected} disabled={!selectedCount}>移除所选</button>
+          <button onclick={() => (view = pickerOpen ? "picker" : "quick")}>返回</button>
+        </div>
+        {#if galleryItems.length === 0}
+          <div class="placeholder">
+            <div class="ph-icon">🖼</div>
+            <h2>队列已清空</h2>
+            <p>全部处理完毕——可返回继续打点,或去「导出记录」查看流水。</p>
+          </div>
+        {:else}
+          <div class="ggrid">
+            {#each galleryItems as g, i (i)}
+              <div class="gcard" class:off={!g.selected}>
+                <div class="gthumb">
+                  {#if g.thumb}
+                    <img src={convertFileSrc(g.thumb)} alt="" loading="lazy" />
+                  {:else}
+                    <div class="gph mono">{g.filename}</div>
+                  {/if}
+                  <label class="gsel">
+                    <input type="checkbox" bind:checked={g.selected} />
+                  </label>
+                  <button
+                    class="mini gdel"
+                    onclick={() => (galleryItems = galleryItems.filter((_, j) => j !== i))}
+                  >
+                    划掉
+                  </button>
+                </div>
+                <div class="meta">
+                  <span class="fname" title={g.src}>{g.filename}</span>
+                  <span class="badge mono">T{g.flag.center_t.toFixed(3)}</span>
+                </div>
+              </div>
+            {/each}
+          </div>
+        {/if}
       {:else if view === "records"}
         <div class="page-head">
           <h1>导出记录</h1>
@@ -976,11 +1132,23 @@
                 <span class="hint">固定 3 张:不随长度增长、不泛滥</span>
               {/if}
             </div>
-            <div class="row">
-              <button class="primary" onclick={saveSettings}>保存</button>
-              <button onclick={resetSettings}>恢复默认</button>
-              {#if saved}<span class="hint">✓ 已保存,立即生效</span>{/if}
-            </div>
+          <div class="row">
+            <label>像素探针</label>
+            <label class="inline">
+              <input type="checkbox" bind:checked={draft.skipBlack} /> 跳黑帧
+            </label>
+            <label class="inline">
+              <input type="checkbox" bind:checked={draft.findSharpest} /> 寻最清晰帧
+            </label>
+          </div>
+          <div class="hint">
+            选段时自动避开开头黑帧、把窗中心挪到 ±0.5s 内最清晰的帧(PRD §6.4);精选模式 F 键用同一算法(±1.5s)。
+          </div>
+          <div class="row">
+            <button class="primary" onclick={saveSettings}>保存</button>
+            <button onclick={resetSettings}>恢复默认</button>
+            {#if saved}<span class="hint">✓ 已保存,立即生效</span>{/if}
+          </div>
           </section>
         {/if}
         <section class="card">
@@ -993,19 +1161,33 @@
       {/if}
     </div>
 
-    {#if view === "quick"}
-      <div class="actionbar">
-        <span class="status" class:mono={exporting}>{statusText}</span>
-        <span class="grow"></span>
-        <button
-          class="primary exportbtn"
-          onclick={doExport}
-          disabled={scanning || exporting || !settings?.srcDir || !settings?.exportDir}
-        >
-          {exporting ? `导出中 ${pct}%` : "开始导出"}
-        </button>
-      </div>
-    {/if}
+      {#if view === "quick"}
+        <div class="actionbar">
+          <span class="status" class:mono={exporting}>{statusText}</span>
+          <span class="grow"></span>
+          <button
+            class="primary exportbtn"
+            onclick={doExport}
+            disabled={scanning || exporting || !settings?.srcDir || !settings?.exportDir}
+          >
+            {exporting ? `导出中 ${pct}%` : "开始导出"}
+          </button>
+        </div>
+      {:else if view === "gallery"}
+        <div class="actionbar">
+          <span class="status">
+            {galleryBusy ? "导出中…" : `${selectedCount} 张待导出 · 关闭窗口 = 放弃所选`}
+          </span>
+          <span class="grow"></span>
+          <button
+            class="primary exportbtn"
+            onclick={confirmGalleryExport}
+            disabled={!selectedCount || galleryBusy}
+          >
+            {galleryBusy ? "导出中…" : `确认导出 ${selectedCount} 张`}
+          </button>
+        </div>
+      {/if}
   </main>
 </div>
 
@@ -1585,5 +1767,82 @@
   .frow .fidx {
     color: rgba(255, 255, 255, 0.4);
     flex: none;
+  }
+
+  /* —— 画廊(Screen C,M4)—— */
+  .galleryhead {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+
+  .galleryhead .count {
+    font-size: 12px;
+    color: rgba(255, 255, 255, 0.4);
+  }
+
+  .ggrid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+    gap: 12px;
+  }
+
+  .gcard {
+    background: rgba(255, 255, 255, 0.03);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 10px;
+    overflow: hidden;
+  }
+
+  .gcard.off {
+    opacity: 0.35;
+  }
+
+  .gthumb {
+    position: relative;
+    height: 96px;
+    background: #000;
+  }
+
+  .gthumb img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+  }
+
+  .gph {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    height: 100%;
+    color: rgba(255, 255, 255, 0.35);
+    font-size: 11px;
+    padding: 0 8px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .gsel {
+    position: absolute;
+    left: 8px;
+    top: 8px;
+    background: rgba(0, 0, 0, 0.6);
+    border-radius: 6px;
+    padding: 2px 4px;
+    display: flex;
+  }
+
+  .gsel input {
+    width: auto;
+    min-width: 0;
+    flex: none;
+  }
+
+  .gdel {
+    position: absolute;
+    right: 8px;
+    top: 8px;
   }
 </style>

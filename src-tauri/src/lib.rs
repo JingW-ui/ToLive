@@ -13,10 +13,16 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter};
 
 use tolive_core::db::{fnv1a_hex, tolive_home, Library, MediaRecord};
+use tolive_core::probes::{LumaProbe, SharpnessProbe};
 use tolive_core::settings::Settings;
 use tolive_core::sidecar::{self, Sidecar, SidecarFlag};
-use tolive_core::{pick, Cliplet, CountMode, MediaInfo, PickOutcome, Probes, QuickParams, XorShift64};
-use tolive_mp::ffmpeg::{cut_window, extract_cover, extract_filmstrip, probe_duration, probe_video};
+use tolive_core::{
+    pick, quick_pick, Cliplet, CountMode, MediaInfo, PickOutcome, Probes, QuickParams, XorShift64,
+};
+use tolive_mp::ffmpeg::{
+    cut_window, extract_cover, extract_filmstrip, probe_duration, probe_video, FfLumaProbe,
+    FfSharpnessProbe,
+};
 use tolive_mp::{attach_vivo_uuid_box, compose_vivo_cover, livephoto_id};
 
 const RNG_SEED: u64 = 0x546F_4C69_7665_0001; // 固定种子:同参数导出可复现
@@ -193,7 +199,8 @@ fn quick_params() -> QuickParams {
         } else {
             CountMode::Fixed3
         },
-        ..QuickParams::default()
+        skip_black: s.skip_black,
+        find_sharpest: s.find_sharpest,
     }
 }
 
@@ -383,13 +390,22 @@ fn run_export(app: AppHandle) -> Result<ExportReport, String> {
     let mut rng = XorShift64::new(RNG_SEED);
 
     // 先把全部选段算完:预览卡数字与实跑严格一致(§14.1)
+    // 跳黑/寻清晰开关打开时,给每个媒体挂真实像素探针(D19)
     let mut planned: Vec<(ScannedMedia, Vec<Cliplet>)> = Vec::new();
     let mut total = 0usize;
     for r in &records {
         if r.duration <= 0.0 {
             continue;
         }
-        let out = pick(&MediaInfo::new(r.duration), &params, &mut rng, &mut Probes::none());
+        let mut luma_probe =
+            s.skip_black.then(|| FfLumaProbe { src: PathBuf::from(&r.path) });
+        let mut sharp_probe =
+            s.find_sharpest.then(|| FfSharpnessProbe::new(PathBuf::from(&r.path)));
+        let mut probes = Probes {
+            luma: luma_probe.as_mut().map(|p| p as &mut dyn LumaProbe),
+            sharpness: sharp_probe.as_mut().map(|p| p as &mut dyn SharpnessProbe),
+        };
+        let out = pick(&MediaInfo::new(r.duration), &params, &mut rng, &mut probes);
         if let PickOutcome::Picked { cliplets, .. } = out {
             total += cliplets.len();
             planned.push((r.clone(), cliplets));
@@ -435,6 +451,17 @@ fn run_export(app: AppHandle) -> Result<ExportReport, String> {
 fn recent_exports(limit: i64) -> Result<Vec<tolive_core::db::ExportRow>, String> {
     let db = Library::open()?;
     db.recent_exports(limit)
+}
+
+/// 精选 F 键:±radius 内寻拉普拉斯方差峰(与快速模式同一套取峰算法,D19)
+#[tauri::command]
+async fn find_sharpest(src: String, center: f64, radius: f64) -> Result<(f64, f64), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut probe = FfSharpnessProbe::new(PathBuf::from(&src));
+        Ok(quick_pick::find_sharpest_peak(&mut probe, center, radius))
+    })
+    .await
+    .map_err(|e| format!("{e}"))?
 }
 
 // ---------- 人工精选(M3,PRD §7) ----------
@@ -612,6 +639,7 @@ pub fn run() {
             probe_media,
             all_flags,
             export_cliplet,
+            find_sharpest,
             open_dir
         ])
         .run(tauri::generate_context!())

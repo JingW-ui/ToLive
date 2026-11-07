@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use tolive_core::probes::{LumaProbe, SharpnessProbe};
+
 static SEQ: AtomicUsize = AtomicUsize::new(0);
 
 /// 构造子进程命令;GUI 程序派生时抑制控制台窗口(D18)
@@ -211,6 +213,118 @@ fn split_jpegs(buf: &[u8]) -> Vec<Vec<u8>> {
     out
 }
 
+
+// ---------- 像素探针(M4:跳黑帧 / 寻最清晰帧的 FFmpeg 实现) ----------
+
+/// 抽单帧缩小的原始灰度图(像素级探针的取数通道)
+fn raw_gray_frame(src: &Path, t: f64, w: u32, h: u32) -> Result<Vec<u8>, String> {
+    let out = command("ffmpeg")
+        .args(["-v", "error", "-ss", &format!("{t:.3}"), "-i"])
+        .arg(src)
+        .args([
+            "-frames:v",
+            "1",
+            "-vf",
+            &format!("scale={w}:{h},format=gray"),
+            "-f",
+            "rawvideo",
+            "pipe:1",
+        ])
+        .output()
+        .map_err(|e| format!("启动 ffmpeg 失败:{e}"))?;
+    if !out.status.success() {
+        let tail = String::from_utf8_lossy(&out.stderr);
+        let last = tail.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("");
+        return Err(format!("灰度抽帧失败:{last}"));
+    }
+    Ok(out.stdout)
+}
+
+/// 4-邻域离散拉普拉斯的方差(0-255 像素尺度;跳过一圈边界)
+fn laplacian_variance(px: &[u8], w: usize, h: usize) -> f64 {
+    if w < 3 || h < 3 || px.len() < w * h {
+        return 0.0;
+    }
+    let (mut sum, mut sum2, mut n) = (0.0f64, 0.0f64, 0usize);
+    for y in 1..h - 1 {
+        for x in 1..w - 1 {
+            let i = y * w + x;
+            let v = (f64::from(px[i - 1])
+                + f64::from(px[i + 1])
+                + f64::from(px[i - w])
+                + f64::from(px[i + w]))
+                - 4.0 * f64::from(px[i]);
+            sum += v;
+            sum2 += v * v;
+            n += 1;
+        }
+    }
+    if n == 0 {
+        return 0.0;
+    }
+    let mean = sum / n as f64;
+    sum2 / n as f64 - mean * mean
+}
+
+/// 寻最清晰帧探针:按时刻抽 160×90 灰度帧算拉普拉斯方差
+pub struct FfSharpnessProbe {
+    pub src: PathBuf,
+    pub w: u32,
+    pub h: u32,
+}
+
+impl FfSharpnessProbe {
+    pub fn new(src: PathBuf) -> Self {
+        Self {
+            src,
+            w: 160,
+            h: 90,
+        }
+    }
+}
+
+impl SharpnessProbe for FfSharpnessProbe {
+    fn laplacian_variance(&mut self, t: f64) -> f64 {
+        match raw_gray_frame(&self.src, t, self.w, self.h) {
+            Ok(px) if px.len() == (self.w as usize) * (self.h as usize) => {
+                laplacian_variance(&px, self.w as usize, self.h as usize)
+            }
+            _ => 0.0,
+        }
+    }
+}
+
+/// 跳黑帧亮度探针:抽 [t, t+span] 的 4fps 缩小灰度帧序列,取全像素平均亮度
+pub struct FfLumaProbe {
+    pub src: PathBuf,
+}
+
+impl LumaProbe for FfLumaProbe {
+    fn mean_luma(&mut self, t: f64, span: f64) -> f64 {
+        let span = span.max(0.05);
+        let Ok(out) = command("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-ss",
+                &format!("{t:.3}"),
+                "-t",
+                &format!("{span:.3}"),
+                "-i",
+            ])
+            .arg(&self.src)
+            .args(["-vf", "fps=4,scale=64:36,format=gray", "-f", "rawvideo", "pipe:1"])
+            .output()
+        else {
+            return 1.0; // 读不到帧时视为正常亮度,不触发跳黑
+        };
+        if !out.status.success() || out.stdout.is_empty() {
+            return 1.0; // 读不到帧时视为正常亮度,不触发跳黑
+        }
+        let sum: u64 = out.stdout.iter().map(|b| u64::from(*b)).sum();
+        sum as f64 / out.stdout.len() as f64 / 255.0
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::split_jpegs;

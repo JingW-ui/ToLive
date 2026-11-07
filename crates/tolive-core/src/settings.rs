@@ -24,6 +24,10 @@ pub struct Settings {
     pub by_length: bool,
     /// 按长度递增的封顶张数,3 ~ 12
     pub max_n: u32,
+    /// 跳黑帧(PRD §6.4,出厂默认开)
+    pub skip_black: bool,
+    /// 寻最清晰帧(PRD §6.4,出厂默认开)
+    pub find_sharpest: bool,
 }
 
 impl Default for Settings {
@@ -35,6 +39,8 @@ impl Default for Settings {
             jitter: 0.6,
             by_length: false,
             max_n: 8,
+            skip_black: true,
+            find_sharpest: true,
         }
     }
 }
@@ -103,6 +109,8 @@ mod tests {
             jitter: 2.0,   // 非法 → 收敛到 1.5
             by_length: true,
             max_n: 99, // 非法 → 收敛到 12
+            skip_black: false,
+            find_sharpest: true,
         };
         Settings::save_to(&p, &s).unwrap();
         let loaded = Settings::load_from(&p).unwrap();

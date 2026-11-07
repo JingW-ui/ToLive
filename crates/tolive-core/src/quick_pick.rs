@@ -129,7 +129,8 @@ pub fn pick(
         if params.find_sharpest
             && let Some(s) = probes.sharpness.as_mut()
         {
-            let (c, moved) = sharpest_center(&mut **s, center, safe_lo, safe_hi);
+            let (c, moved) =
+                sharpest_center(&mut **s, center, SHARP_SEARCH_RADIUS, safe_lo, safe_hi);
             if moved {
                 center = c;
                 cover_from = CoverFrom::Sharpest;
@@ -165,15 +166,13 @@ fn find_first_normal(probe: &mut dyn LumaProbe, total: f64) -> Option<f64> {
     None
 }
 
-/// 以 center 为中点、±[`SHARP_SEARCH_RADIUS`] 等距采样,取拉普拉斯方差峰。
-/// 移动需同时满足:峰值达静止阈值、严格优于 center 帧、峰不在 center 本身(D9)。
-fn sharpest_center(
+/// 采样:以 center 为中点、±radius 等距取 SHARP_SAMPLE_COUNT 帧,
+/// 返回 (最佳偏移, 峰值方差, center 帧方差)
+fn sample_peak(
     probe: &mut dyn SharpnessProbe,
     center: f64,
-    safe_lo: f64,
-    safe_hi: f64,
-) -> (f64, bool) {
-    let radius = SHARP_SEARCH_RADIUS;
+    radius: f64,
+) -> (f64, f64, f64) {
     let mid = SHARP_SAMPLE_COUNT / 2;
     let mut best_off = 0.0;
     let mut best_var = f64::NEG_INFINITY;
@@ -189,6 +188,19 @@ fn sharpest_center(
             best_off = off;
         }
     }
+    (best_off, best_var, center_var)
+}
+
+/// 以 center 为中点、±radius 等距采样,取拉普拉斯方差峰。
+/// 移动需同时满足:峰值达静止阈值、严格优于 center 帧、峰不在 center 本身(D9)。
+pub fn sharpest_center(
+    probe: &mut dyn SharpnessProbe,
+    center: f64,
+    radius: f64,
+    safe_lo: f64,
+    safe_hi: f64,
+) -> (f64, bool) {
+    let (best_off, best_var, center_var) = sample_peak(probe, center, radius);
     if best_var < SHARP_MIN_VARIANCE || best_var <= center_var || best_off.abs() <= EPS {
         return (center, false);
     }
@@ -196,4 +208,19 @@ fn sharpest_center(
         .clamp(center - radius, center + radius)
         .clamp(safe_lo, safe_hi);
     (target, true)
+}
+
+/// 精选模式 F 键(D16):±radius 内方差峰,含静止/不劣化保护。
+/// 返回 (新中心, 峰值方差);不挪时新中心 = 原中心。
+pub fn find_sharpest_peak(
+    probe: &mut dyn SharpnessProbe,
+    center: f64,
+    radius: f64,
+) -> (f64, f64) {
+    let (best_off, best_var, center_var) = sample_peak(probe, center, radius);
+    if best_var < SHARP_MIN_VARIANCE || best_var <= center_var {
+        return (center, best_var.max(center_var));
+    }
+    let target = (center + best_off).clamp(center - radius, center + radius);
+    (target, best_var)
 }
