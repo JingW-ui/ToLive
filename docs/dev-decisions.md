@@ -58,3 +58,19 @@ PRD 只跳过 T<3.0;当 3.0 ≤ T < W(如 W=4、T=3.5)时窗装不下 → **整�
 - 移动条件(三选一不满足即保持原 center):峰值 ≥ `SHARP_MIN_VARIANCE`(默认 60,0-255 尺度,滤静止画面);峰值**严格优于** center 帧方差(平峰不挪);峰不在 center 本身;
 - 命中后 center 移至峰位(仍受 ±R 与安全区间约束),`cover_from = sharpest`,flags bit1 置位,精选模式可 Ctrl+Z 撤回;
 - 绝对阈值 60 为开发期基准,M6 与 CRF benchmark 一起校准。
+
+## D10 · 安卓档 XMP 双轨字段映射(2026-11-07,M1.5 落地依据)
+
+对照 petrvys/MotionPhoto2(Samsung S23U 仿真,经源码常量核实)与 Android motion-photo-format 规范:
+
+- 命名空间:GCamera `http://ns.google.com/photos/1.0/camera/`、Container `http://ns.google.com/photos/1.0/container/`、Item **`http://ns.google.com/photos/1.0/container/item/`**(是 `item/`,不是 component);mpv2 的 Item 属性(Mime/Semantic/Length/Padding)直接挂在 `rdf:li` 上。
+- 主轨(v2):`GCamera:MotionPhoto=1`、`MotionPhotoVersion=1`、`MotionPhotoPresentationTimestampUs=-1`;兼容轨(v1):同 ns 的 `MicroVideo=1 / MicroVideoVersion=1 / MicroVideoOffset=<视频段字节数,语义勘误见 D11>`(EOF 回退到视频起点的距离,vivo 主读)。
+- PRD §9.2.1 字面的 motionphoto 命名空间(`…/1.0/motionphoto/`)作为额外兼容组一并写入(grep 型读取端兜底)。
+- mpv2 清单:Primary `Item:Length="0"`(Samsung 习惯);视频 li `Item:Length=<视频字节数>`、`Item:Mime="video/mp4"`、`Item:Semantic="MotionPhoto"`;全部 `Item:Padding="0"`,视频紧跟 JPEG EOI——不加 1×1 黑帧、不加对齐填充(§9.2.2 小米探针约束)。
+- 三处数值以 10 字节 ASCII 占位符进模板、按实测字节数原位等宽替换,「封面长度取决于 XMP 长度、XMP 又要写 offset」的时序矛盾由此消除(合成自算,非脚本拼接)。
+
+## D11 · MicroVideoOffset 语义勘误(2026-11-07,M1.5 fuzz 自检暴露)
+
+PRD §9.2.1 / §14.3 写「`MicroVideoOffset` 必须等于封面 JPEG 的实际字节数」——与 Google MicroVideo 规范相反。规范语义:offset 是**从文件尾回退到视频起点的距离**,等于**追加视频段的字节数**(本实现零 padding,二者严格相等);相册按 `video_start = file_size − MicroVideoOffset` 定位。若按 PRD 字面写成封面长度,回退定位会落进视频内部,真机表现为「长按无反应/黑屏」。依据:Android Motion Photo Format(GCamera/MicroVideo)规范语义;lutao043/MotionPhotoConverter README 的「两条定位规则」描述(MVIMG 尾部回退规则从 EOF 起算);合成器 fuzz 的 compose/split 自洽性检查在 PRD 语义下必然失败(NoEoi)。
+
+**裁定**:实现按规范写 `offset = 视频段字节数`;`split_motion_photo_jpg` 的回退定位与之自洽;fuzz 断言改为 `offset == video_len`;PRD §9.2.1 / §14.3 的措辞随 v0.4 修订。真机验证(vivo S15)以此语义为准。

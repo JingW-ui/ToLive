@@ -1,0 +1,11 @@
+[package]
+name = "tolive-mp"
+description = "ToLive 动态照片合成器:安卓(jpeg+mp4+XMP 双轨)/ 苹果(HEIC+MOV,M5)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+
+[dev-dependencies]
+tolive-core = { path = "../tolive-core" }
