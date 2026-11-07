@@ -1,0 +1,8 @@
+[package]
+name = "tolive-core"
+description = "ToLive 纯逻辑层:快速选段算法、共享类型(扫描与元数据随 M2 落地)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
