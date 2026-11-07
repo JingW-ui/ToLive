@@ -1,5 +1,6 @@
 <script lang="ts">
   import { convertFileSrc, invoke } from "@tauri-apps/api/core";
+  import { untrack } from "svelte";
   import { listen } from "@tauri-apps/api/event";
   import { open } from "@tauri-apps/plugin-dialog";
 
@@ -44,20 +45,6 @@
     kind: "info" | "ok" | "warn" | "err";
   }
 
-  type View = "quick" | "picker" | "records" | "logs" | "settings";
-
-  let view = $state<View>("quick");
-  let settings = $state<Settings | null>(null);
-  let draft = $state<Settings | null>(null);
-  let saved = $state(false);
-  let cards = $state<MediaCard[]>([]);
-  let scanning = $state(false);
-  let scanProgress = $state<Progress>({ done: 0, total: 0, filename: "" });
-  let exporting = $state(false);
-  let progress = $state<Progress>({ done: 0, total: 0, filename: "" });
-  let report = $state<ExportReport | null>(null);
-  let exports = $state<ExportRow[]>([]);
-  let errMsg = $state("");
   let lastScanned = $state("");
 
   let log = $state<LogLine[]>([]);
@@ -216,6 +203,323 @@
     }
   }
 
+  // —— 人工精选(M3):时间轴打点 ——
+
+  const winW = $derived(Math.min(settings?.windowW ?? 3, pm?.duration ?? 3));
+
+  function winOf(center: number): { start: number; end: number } {
+    const T = pm?.duration ?? 0;
+    const W = Math.min(settings?.windowW ?? 3, T);
+    const start = Math.min(Math.max(center - W / 2, 0), Math.max(T - W, 0));
+    return { start, end: start + W };
+  }
+
+  async function openPicker(m: MediaCard) {
+    try {
+      const probe = await invoke<MediaProbe>("probe_media", { src: m.path });
+      pm = {
+        path: m.path,
+        filename: m.filename,
+        duration: probe.duration,
+        fps: probe.fps,
+        lrfPath: probe.lrfPath,
+        thumbs: m.thumbs,
+      };
+      flags = await invoke<Flag[]>("load_flags", { src: m.path });
+      selId = null;
+      undoStack = [];
+      redoStack = [];
+      curTime = 0;
+      playing = false;
+      pxPerSec = Math.max(40, Math.min(600, 900 / Math.max(pm.duration, 0.1)));
+      pickerOpen = true;
+      view = "picker";
+      appendLog(`进入精选:${m.filename}(已有旗标 ${flags.length})`);
+    } catch (e) {
+      errMsg = String(e);
+      appendLog(String(e), "err");
+    }
+  }
+
+  function closePicker() {
+    if (saveTimer) clearTimeout(saveTimer);
+    invoke("save_flags", { src: pm?.path, flags }).catch(() => {});
+    pickerOpen = false;
+    pm = null;
+  }
+
+  function pushUndo() {
+    undoStack.push(flags.map((f) => ({ ...f })));
+    if (undoStack.length > 100) undoStack.shift();
+    redoStack = [];
+  }
+
+  function scheduleSave() {
+    if (!pm) return;
+    if (saveTimer) clearTimeout(saveTimer);
+    saveTimer = setTimeout(() => {
+      invoke("save_flags", { src: pm!.path, flags }).catch((e) =>
+        appendLog(String(e), "err"),
+      );
+    }, 250);
+  }
+
+  function commit(next: Flag[]) {
+    flags = next;
+    scheduleSave();
+  }
+
+  function addFlagAt(t: number) {
+    if (!pm) return;
+    const T = pm.duration;
+    const W = Math.min(settings?.windowW ?? 3, T);
+    const c = Math.min(Math.max(t, W / 2), Math.max(T - W / 2, W / 2));
+    pushUndo();
+    const w = winOf(c);
+    const f: Flag = {
+      id: `f${Date.now()}${Math.floor(Math.random() * 1000)}`,
+      center_t: c,
+      start_t: w.start,
+      end_t: w.end,
+      cover_from: "center",
+      jitter_applied: 0,
+      marked_junk: false,
+    };
+    commit([...flags, f]);
+    selId = f.id;
+    seekTo(c);
+    appendLog(`落旗 @ ${c.toFixed(3)}s`);
+  }
+
+  function moveFlagTo(id: string, center: number) {
+    const T = pm?.duration ?? 0;
+    const W = Math.min(settings?.windowW ?? 3, T);
+    const c = Math.min(Math.max(center, W / 2), Math.max(T - W / 2, W / 2));
+    commit(
+      flags.map((f) => {
+        if (f.id !== id) return f;
+        const w = winOf(c);
+        return { ...f, center_t: c, start_t: w.start, end_t: w.end };
+      }),
+    );
+  }
+
+  function delFlag(id: string) {
+    pushUndo();
+    commit(flags.filter((f) => f.id !== id));
+    if (selId === id) selId = null;
+  }
+
+  function toggleJunk(id: string) {
+    pushUndo();
+    commit(flags.map((f) => (f.id === id ? { ...f, marked_junk: !f.marked_junk } : f)));
+  }
+
+  function nudgeSel(delta: number) {
+    if (!selId) return;
+    const f = flags.find((x) => x.id === selId);
+    if (f) moveFlagTo(f.id, f.center_t + delta);
+  }
+
+  function undoPicker() {
+    if (!undoStack.length) return;
+    redoStack.push(flags.map((f) => ({ ...f })));
+    flags = undoStack.pop()!;
+    selId = null;
+    scheduleSave();
+  }
+
+  function redoPicker() {
+    if (!redoStack.length) return;
+    undoStack.push(flags.map((f) => ({ ...f })));
+    flags = redoStack.pop()!;
+    selId = null;
+    scheduleSave();
+  }
+
+  function seekTo(t: number) {
+    const T = pm?.duration ?? 0;
+    const c = Math.min(Math.max(t, 0), T);
+    curTime = c;
+    if (videoEl) videoEl.currentTime = c;
+  }
+
+  function togglePlay() {
+    if (!videoEl) return;
+    if (videoEl.paused) videoEl.play().catch(() => {});
+    else videoEl.pause();
+  }
+
+  function onTrackClick(e: MouseEvent) {
+    if (!trackEl || !pm) return;
+    const rect = trackEl.getBoundingClientRect();
+    const t = (e.clientX - rect.left) / pxPerSec;
+    seekTo(t);
+    addFlagAt(t);
+  }
+
+  let dragId: string | null = null;
+
+  function startDrag(e: MouseEvent, id: string) {
+    e.stopPropagation();
+    e.preventDefault();
+    selId = id;
+    dragId = id;
+    pushUndo();
+    const move = (ev: MouseEvent) => {
+      if (!dragId || !trackEl) return;
+      const rect = trackEl.getBoundingClientRect();
+      moveFlagTo(dragId, (ev.clientX - rect.left) / pxPerSec);
+    };
+    const up = () => {
+      dragId = null;
+      window.removeEventListener("mousemove", move);
+      window.removeEventListener("mouseup", up);
+    };
+    window.addEventListener("mousemove", move);
+    window.addEventListener("mouseup", up);
+  }
+
+  function onWheel(e: WheelEvent) {
+    if (!pm) return;
+    e.preventDefault();
+    pxPerSec = Math.min(600, Math.max(8, pxPerSec * (e.deltaY < 0 ? 1.2 : 1 / 1.2)));
+  }
+
+  function handleKey(e: KeyboardEvent) {
+    if (view !== "picker" || !pm) return;
+    const tag = (e.target as HTMLElement | null)?.tagName;
+    if (tag === "INPUT" || tag === "TEXTAREA") return;
+    const fps = pm.fps || 24;
+    if (e.key === " ") {
+      e.preventDefault();
+      togglePlay();
+    } else if (e.key === "j" || e.key === "J") {
+      videoEl?.pause();
+      seekTo(curTime - 1 / fps);
+    } else if (e.key === "k" || e.key === "K") {
+      videoEl?.pause();
+    } else if (e.key === "l" || e.key === "L") {
+      videoEl?.pause();
+      seekTo(curTime + 1 / fps);
+    } else if (e.key === "m" && !e.shiftKey) {
+      addFlagAt(curTime);
+    } else if (e.key === "M") {
+      if (selId) toggleJunk(selId);
+    } else if (e.key === "Delete" || e.key === "Backspace") {
+      if (selId) delFlag(selId);
+    } else if (e.key === "ArrowLeft" && selId) {
+      e.preventDefault();
+      nudgeSel(e.altKey ? -0.5 : -0.1);
+    } else if (e.key === "ArrowRight" && selId) {
+      e.preventDefault();
+      nudgeSel(e.altKey ? 0.5 : 0.1);
+    } else if (e.key === "z" && (e.ctrlKey || e.metaKey)) {
+      e.preventDefault();
+      undoPicker();
+    } else if (e.key === "y" && (e.ctrlKey || e.metaKey)) {
+      e.preventDefault();
+      redoPicker();
+    } else if (e.key === "Escape") {
+      closePicker();
+    }
+  }
+
+  $effect(() => {
+    const h = (e: KeyboardEvent) => untrack(() => handleKey(e));
+    window.addEventListener("keydown", h);
+    return () => window.removeEventListener("keydown", h);
+  });
+
+  // 播放中用 rAF 刷新播放头
+  $effect(() => {
+    if (!playing) return;
+    let raf = 0;
+    const tick = () => {
+      if (videoEl) curTime = videoEl.currentTime;
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  });
+
+  async function refreshFlagCounts() {
+    const dir = settings?.srcDir;
+    if (!dir) return;
+    try {
+      const list = await invoke<FlaggedMedia[]>("all_flags", { dir });
+      const map: Record<string, number> = {};
+      for (const m of list) map[m.path] = m.flags.length;
+      flagCounts = map;
+    } catch (e) {
+      appendLog(String(e), "err");
+    }
+  }
+
+  // 回到快速页 / 扫描结束后刷新旗标计数
+  $effect(() => {
+    if (view === "quick" && settings?.srcDir && !scanning) {
+      refreshFlagCounts();
+    }
+  });
+
+  async function exportFlagList(list: FlaggedMedia[], label: string) {
+    const items = list.flatMap((m) =>
+      m.flags.filter((f) => !f.marked_junk).map((f) => ({ src: m.path, f })),
+    );
+    if (!items.length) {
+      appendLog("没有可导出的旗标(标废已跳过)", "warn");
+      return;
+    }
+    appendLog(`${label}:开始导出 ${items.length} 张…`);
+    let ok = 0;
+    for (const it of items) {
+      try {
+        const p = await invoke<string>("export_cliplet", {
+          src: it.src,
+          center: it.f.center_t,
+          start: it.f.start_t,
+          end: it.f.end_t,
+          mode: 1,
+        });
+        ok++;
+        appendLog(`✓ ${p}`, "ok");
+      } catch (e) {
+        appendLog(String(e), "err");
+      }
+    }
+    appendLog(
+      `${label} 完成:成功 ${ok} · 失败 ${items.length - ok}`,
+      items.length - ok > 0 ? "warn" : "ok",
+    );
+  }
+
+  function exportCurrentFlags() {
+    if (!pm) return;
+    exportFlagList(
+      [{ path: pm.path, filename: pm.filename, duration: pm.duration, flags }],
+      "本片旗标",
+    );
+  }
+
+  async function exportAllFlags() {
+    const dir = settings?.srcDir;
+    if (!dir) return;
+    try {
+      const list = await invoke<FlaggedMedia[]>("all_flags", { dir });
+      await exportFlagList(list, "全部旗标");
+    } catch (e) {
+      appendLog(String(e), "err");
+    }
+  }
+
+  const flaggedSum = $derived(
+    Object.values(flagCounts).reduce((a, b) => a + b, 0),
+  );
+  const flaggedMediaCount = $derived(
+    Object.values(flagCounts).filter((n) => n > 0).length,
+  );
+
   const pct = $derived(
     progress.total > 0 ? Math.round((progress.done / progress.total) * 100) : 0,
   );
@@ -236,7 +540,7 @@
         <span class="ico">⚡</span> 快速模式
       </button>
       <button class="nav-item" class:active={view === "picker"} onclick={() => (view = "picker")}>
-        <span class="ico">🎯</span> 人工精选 <span class="soon">M3</span>
+        <span class="ico">🎯</span> 人工精选
       </button>
       <button
         class="nav-item"
@@ -287,25 +591,36 @@
           <div class="hint">⚠ 尚未设置导出目录——在「设置」中选择一次即可</div>
         {/if}
 
-        {#if cards.length > 0}
-          <h2 class="sect">素材库({cards.length})</h2>
-          <div class="grid">
-            {#each cards as m (m.path)}
-              <div class="filmcard">
-                <div class="strip">
-                  {#each m.thumbs as t (t)}
-                    <img src={convertFileSrc(t)} loading="lazy" alt="" draggable="false" />
-                  {/each}
+          {#if cards.length > 0}
+            <div class="libhead">
+              <h2 class="sect">素材库({cards.length})</h2>
+              <span class="grow"></span>
+              {#if flaggedSum > 0}
+                <span class="hint">⚑ {flaggedSum} 个旗标 · 跨 {flaggedMediaCount} 视频</span>
+                <button onclick={exportAllFlags}>批量导出旗标</button>
+              {/if}
+            </div>
+            <div class="grid">
+              {#each cards as m (m.path)}
+                <div class="filmcard">
+                  <div class="strip">
+                    {#each m.thumbs as t (t)}
+                      <img src={convertFileSrc(t)} loading="lazy" alt="" draggable="false" />
+                    {/each}
+                  </div>
+                  <div class="meta">
+                    <span class="fname" title={m.path}>{m.filename}</span>
+                    {#if flagCounts[m.path]}
+                      <span class="badge">⚑{flagCounts[m.path]}</span>
+                    {/if}
+                    <span class="badge">{m.duration.toFixed(1)}s</span>
+                    {#if m.lrf}<span class="badge dim">LRF</span>{/if}
+                    <button class="mini" onclick={() => openPicker(m)}>精选</button>
+                  </div>
                 </div>
-                <div class="meta">
-                  <span class="fname" title={m.path}>{m.filename}</span>
-                  <span class="badge">{m.duration.toFixed(1)}s</span>
-                  {#if m.lrf}<span class="badge dim">LRF</span>{/if}
-                </div>
-              </div>
-            {/each}
-          </div>
-        {/if}
+              {/each}
+            </div>
+          {/if}
 
         {#if errMsg}
           <div class="card error">⚠ {errMsg}</div>
@@ -331,17 +646,157 @@
           </section>
         {/if}
       {:else if view === "picker"}
-        <div class="page-head">
-          <h1>人工精选</h1>
-        </div>
-        <div class="placeholder">
-          <div class="ph-icon">🎯</div>
-          <h2>随 M3 里程碑到来</h2>
-          <p>
-            与快速模式共用源目录:{settings?.srcDir || "(未选择)"}——选一次,两边生效。
-          </p>
-          <p>时间轴 J/K/L 逐帧、落旗标窗、标废段、tolive.json 持久化,然后批量进画廊导出。</p>
-        </div>
+        {#if pickerOpen && pm}
+          <div class="page-head pickhead">
+            <button onclick={closePicker}>← 返回</button>
+            <h1 class="phtitle">{pm.filename}</h1>
+            <span class="badge">{pm.duration.toFixed(1)}s</span>
+            <span class="badge dim">{pm.fps.toFixed(2)}fps</span>
+            {#if pm.lrfPath}<span class="badge dim">LRF 预览</span>{/if}
+            <span class="grow"></span>
+            <button onclick={undoPicker} disabled={!undoStack.length}>撤销</button>
+            <button onclick={redoPicker} disabled={!redoStack.length}>重做</button>
+            <button class="primary" onclick={exportCurrentFlags}>
+              导出本片旗标({flags.filter((f) => !f.marked_junk).length})
+            </button>
+          </div>
+
+          <div class="videobox">
+            <video
+              bind:this={videoEl}
+              src={convertFileSrc(pm.lrfPath ?? pm.path)}
+              onplay={() => (playing = true)}
+              onpause={() => (playing = false)}
+            ></video>
+            <div class="vtime mono">
+              {curTime.toFixed(3)} / {pm.duration.toFixed(3)}s
+            </div>
+          </div>
+
+          <div class="hint tlhint">
+            点击轨道落旗(M)· 拖旗挪位 · 滚轮缩放 · Space 播放 · J/K/L 逐帧 · Delete 删旗 ·
+            Shift+←/→ ±0.1s(Alt ±0.5s)· Ctrl+Z 撤销 · Esc 返回
+          </div>
+          <div class="tl-wrap">
+            <div
+              class="track"
+              bind:this={trackEl}
+              style={`width:${pm.duration * pxPerSec}px`}
+              onclick={onTrackClick}
+              onwheel={onWheel}
+            >
+              <div class="strip">
+                {#each pm.thumbs as t, i (i)}
+                  <img
+                    src={convertFileSrc(t)}
+                    style={`width:${(pm.duration / pm.thumbs.length) * pxPerSec}px`}
+                    alt=""
+                    draggable="false"
+                  />
+                {/each}
+              </div>
+              {#each flags as f (f.id)}
+                <div
+                  class="twin {selId === f.id ? 'sel' : ''}"
+                  class:junk={f.marked_junk}
+                  style={`left:${f.start_t * pxPerSec}px;width:${Math.max((f.end_t - f.start_t) * pxPerSec, 2)}px`}
+                ></div>
+              {/each}
+              {#each flags as f (f.id)}
+                <div
+                  class="flagmark {selId === f.id ? 'sel' : ''}"
+                  class:junk={f.marked_junk}
+                  style={`left:${f.center_t * pxPerSec}px`}
+                  onmousedown={(e) => startDrag(e, f.id)}
+                  onclick={(e) => {
+                    e.stopPropagation();
+                    selId = f.id;
+                    seekTo(f.center_t);
+                  }}
+                  title={f.center_t.toFixed(3)}
+                >
+                  🚩
+                </div>
+              {/each}
+              <div class="playhead" style={`left:${curTime * pxPerSec}px`}></div>
+            </div>
+          </div>
+
+          <div class="flist">
+            {#if flags.length === 0}
+              <div class="hint">还没有旗标——点击时间轴或按 M 在当前时刻落旗;导出时标废自动跳过。</div>
+            {:else}
+              {#each flags as f, i (f.id)}
+                <div
+                  class="frow {selId === f.id ? 'sel' : ''}"
+                  class:junk={f.marked_junk}
+                  onclick={() => {
+                    selId = f.id;
+                    seekTo(f.center_t);
+                  }}
+                >
+                  <span class="fidx">#{i + 1}</span>
+                  <span class="mono">
+                    T{f.center_t.toFixed(3)} · {f.start_t.toFixed(2)}–{f.end_t.toFixed(2)}s
+                  </span>
+                  <span class="grow"></span>
+                  <button
+                    class="mini"
+                    onclick={(e) => {
+                      e.stopPropagation();
+                      toggleJunk(f.id);
+                    }}
+                  >
+                    {f.marked_junk ? "取消标废" : "标废"}
+                  </button>
+                  <button
+                    class="mini"
+                    onclick={(e) => {
+                      e.stopPropagation();
+                      delFlag(f.id);
+                    }}
+                  >
+                    删除
+                  </button>
+                </div>
+              {/each}
+            {/if}
+          </div>
+        {:else}
+          <div class="page-head">
+            <h1>人工精选</h1>
+          </div>
+          {#if cards.length > 0}
+            <div class="hint" style="margin-bottom:12px">
+              与快速模式共用源目录:{settings?.srcDir}——在下方点「精选」进入时间轴打点。
+            </div>
+            <div class="grid">
+              {#each cards as m (m.path)}
+                <div class="filmcard">
+                  <div class="strip">
+                    {#each m.thumbs as t (t)}
+                      <img src={convertFileSrc(t)} loading="lazy" alt="" draggable="false" />
+                    {/each}
+                  </div>
+                  <div class="meta">
+                    <span class="fname" title={m.path}>{m.filename}</span>
+                    {#if flagCounts[m.path]}
+                      <span class="badge">⚑{flagCounts[m.path]}</span>
+                    {/if}
+                    <span class="badge">{m.duration.toFixed(1)}s</span>
+                    <button class="mini" onclick={() => openPicker(m)}>精选</button>
+                  </div>
+                </div>
+              {/each}
+            </div>
+          {:else}
+            <div class="placeholder">
+              <div class="ph-icon">🎯</div>
+              <h2>先选源目录</h2>
+              <p>与快速模式共用源目录:{settings?.srcDir || "(未选择)"}。去快速模式或设置里选择后,这里会出现素材卡片。</p>
+            </div>
+          {/if}
+        {/if}
       {:else if view === "records"}
         <div class="page-head">
           <h1>导出记录</h1>
@@ -880,5 +1335,181 @@
   progress {
     width: 100%;
     height: 8px;
+  }
+
+  /* —— 人工精选(M3)—— */
+  .pickhead {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .phtitle {
+    font-size: 16px;
+    max-width: 420px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .mini {
+    padding: 2px 10px;
+    font-size: 12px;
+    border-radius: 6px;
+    flex: none;
+  }
+
+  .libhead {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+
+  .videobox {
+    position: relative;
+    background: #000;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 10px;
+    overflow: hidden;
+    margin-bottom: 10px;
+  }
+
+  .videobox video {
+    display: block;
+    width: 100%;
+    max-height: 40vh;
+    background: #000;
+  }
+
+  .vtime {
+    position: absolute;
+    right: 10px;
+    bottom: 8px;
+    background: rgba(0, 0, 0, 0.65);
+    color: rgba(255, 255, 255, 0.85);
+    border-radius: 6px;
+    padding: 2px 8px;
+    font-size: 12px;
+    pointer-events: none;
+  }
+
+  .tlhint {
+    margin-bottom: 8px;
+  }
+
+  .tl-wrap {
+    overflow-x: auto;
+    overflow-y: hidden;
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    border-radius: 10px;
+    background: #0d0d10;
+    padding: 0;
+    margin-bottom: 14px;
+  }
+
+  .track {
+    position: relative;
+    height: 88px;
+    user-select: none;
+    cursor: copy;
+  }
+
+  .track .strip {
+    position: absolute;
+    inset: 0;
+    display: flex;
+  }
+
+  .track .strip img {
+    height: 100%;
+    object-fit: cover;
+    display: block;
+    pointer-events: none;
+  }
+
+  .twin {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    border: 1px solid rgba(255, 255, 255, 0.55);
+    background: rgba(255, 255, 255, 0.08);
+    pointer-events: none;
+  }
+
+  .twin.sel {
+    border-color: #f2f2f2;
+    background: rgba(255, 255, 255, 0.16);
+  }
+
+  .twin.junk {
+    opacity: 0.35;
+    border-style: dashed;
+  }
+
+  .flagmark {
+    position: absolute;
+    bottom: 0;
+    transform: translateX(-50%);
+    background: #0d0d10;
+    border: 1px solid #f2f2f2;
+    border-bottom: none;
+    border-radius: 6px 6px 0 0;
+    padding: 1px 5px 0;
+    font-size: 12px;
+    cursor: grab;
+    line-height: 1.4;
+  }
+
+  .flagmark.sel {
+    background: #f2f2f2;
+  }
+
+  .flagmark.junk {
+    opacity: 0.4;
+  }
+
+  .playhead {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 2px;
+    background: #f2f2f2;
+    pointer-events: none;
+  }
+
+  .flist {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .frow {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 12px;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 8px;
+    cursor: pointer;
+    font-size: 13px;
+    color: rgba(255, 255, 255, 0.75);
+  }
+
+  .frow:hover {
+    border-color: rgba(255, 255, 255, 0.3);
+  }
+
+  .frow.sel {
+    border-color: rgba(255, 255, 255, 0.5);
+    background: rgba(255, 255, 255, 0.05);
+  }
+
+  .frow.junk {
+    opacity: 0.45;
+  }
+
+  .frow .fidx {
+    color: rgba(255, 255, 255, 0.4);
+    flex: none;
   }
 </style>

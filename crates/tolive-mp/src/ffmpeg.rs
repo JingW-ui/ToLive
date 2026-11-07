@@ -47,6 +47,46 @@ pub fn probe_duration(src: &Path) -> Option<f64> {
     s.trim().split(',').next()?.trim().parse().ok()
 }
 
+/// 读视频元信息:(时长秒, 帧率 fps, 宽, 高)。帧率来自 r_frame_rate("24000/1001" 形式)。
+pub fn probe_video(src: &Path) -> Option<(f64, f64, i64, i64)> {
+    let out = Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "stream=width,height,r_frame_rate,duration",
+            "-of",
+            "csv=p=0",
+        ])
+        .arg(src)
+        .output()
+        .ok()?;
+    let s = String::from_utf8_lossy(&out.stdout);
+    let line = s.lines().next()?;
+    let parts: Vec<&str> = line.split(',').collect();
+    if parts.len() < 4 {
+        return None;
+    }
+    let width = parts[0].trim().parse().ok()?;
+    let height = parts[1].trim().parse().ok()?;
+    let rate = parts[2].trim();
+    let fps = match rate.split_once('/') {
+        Some((a, b)) => {
+            let na: f64 = a.trim().parse().ok()?;
+            let nb: f64 = b.trim().parse().ok()?;
+            if nb <= 0.0 {
+                return None;
+            }
+            na / nb
+        }
+        None => rate.parse().ok()?,
+    };
+    let duration = parts[3].trim().parse().ok()?;
+    Some((duration, fps, width, height))
+}
+
 /// 切窗。`transcode=false` passthrough(`-c copy`,起点吸附关键帧,段长可能略大于窗宽);
 /// true 则 H.264 Baseline 重编码(Mimo 同款,时长精确)。数据轨/MJPEG 预览轨一律剥离。
 pub fn cut_window(src: &Path, start: f64, width: f64, transcode: bool) -> Result<Vec<u8>, String> {

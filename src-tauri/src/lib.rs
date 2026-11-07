@@ -12,8 +12,9 @@ use tauri::{AppHandle, Emitter};
 
 use tolive_core::db::{fnv1a_hex, tolive_home, Library, MediaRecord};
 use tolive_core::settings::Settings;
+use tolive_core::sidecar::{self, Sidecar, SidecarFlag};
 use tolive_core::{pick, Cliplet, CountMode, MediaInfo, PickOutcome, Probes, QuickParams, XorShift64};
-use tolive_mp::ffmpeg::{cut_window, extract_cover, extract_filmstrip, probe_duration};
+use tolive_mp::ffmpeg::{cut_window, extract_cover, extract_filmstrip, probe_duration, probe_video};
 use tolive_mp::{attach_vivo_uuid_box, compose_vivo_cover, livephoto_id};
 
 const RNG_SEED: u64 = 0x546F_4C69_7665_0001; // 固定种子:同参数导出可复现
@@ -290,7 +291,7 @@ fn run_export(app: AppHandle) -> Result<ExportReport, String> {
                     .map_err(|e| format!("写 {stem}.jpg 失败:{e}"))?;
                 std::fs::write(out_dir.join(format!("{stem}.mp4")), &mp4)
                     .map_err(|e| format!("写 {stem}.mp4 失败:{e}"))?;
-                db.record_export(m.id, c.center_t, c.start_t, c.end_t, c.window_w, &jpg_path.to_string_lossy())?;
+                db.record_export(m.id, 0, c.center_t, c.start_t, c.end_t, c.window_w, &jpg_path.to_string_lossy())?;
                 Ok(())
             })();
             match step {
@@ -308,6 +309,123 @@ fn run_export(app: AppHandle) -> Result<ExportReport, String> {
 fn recent_exports(limit: i64) -> Result<Vec<tolive_core::db::ExportRow>, String> {
     let db = Library::open()?;
     db.recent_exports(limit)
+}
+
+// ---------- 人工精选(M3,PRD §7) ----------
+
+/// 有旗标的媒体(跨视频批量)
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct FlaggedMedia {
+    path: String,
+    filename: String,
+    duration: f64,
+    flags: Vec<SidecarFlag>,
+}
+
+/// 视频元信息(时间轴初始化用)
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaProbe {
+    duration: f64,
+    fps: f64,
+    width: i64,
+    height: i64,
+    lrf_path: Option<String>,
+}
+
+#[tauri::command]
+fn load_flags(src: String) -> Vec<SidecarFlag> {
+    sidecar::load(Path::new(&src))
+        .map(|s| s.flags)
+        .unwrap_or_default()
+}
+
+#[tauri::command]
+fn save_flags(src: String, flags: Vec<SidecarFlag>) -> Result<(), String> {
+    let srcp = Path::new(&src);
+    let duration = probe_duration(srcp).unwrap_or(0.0);
+    let sc = Sidecar {
+        source: srcp.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+        source_sha256: None,
+        duration,
+        window_default: Settings::load().window_w,
+        flags,
+        updated_at: now_secs(),
+    };
+    sidecar::save(srcp, &sc)
+}
+
+#[tauri::command]
+fn probe_media(src: String) -> Result<MediaProbe, String> {
+    let (duration, fps, width, height) =
+        probe_video(Path::new(&src)).ok_or_else(|| "ffprobe 读取失败".to_string())?;
+    Ok(MediaProbe {
+        duration,
+        fps,
+        width,
+        height,
+        lrf_path: find_lrf(Path::new(&src)).map(|p| p.to_string_lossy().into_owned()),
+    })
+}
+
+/// 跨视频旗标汇总(有 sidecar 且非空者)
+#[tauri::command]
+fn all_flags(dir: String) -> Result<Vec<FlaggedMedia>, String> {
+    let mut out = Vec::new();
+    for p in list_mp4s(&dir)? {
+        if let Some(sc) = sidecar::load(&p)
+            && !sc.flags.is_empty()
+        {
+            out.push(FlaggedMedia {
+                path: p.to_string_lossy().into_owned(),
+                filename: p.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+                duration: sc.duration,
+                flags: sc.flags,
+            });
+        }
+    }
+    Ok(out)
+}
+
+/// 单旗导出(vivo 配对,mode=1 精选落库);前端按旗循环调用
+#[tauri::command]
+async fn export_cliplet(
+    src: String,
+    center: f64,
+    start: f64,
+    end: f64,
+    mode: i64,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let s = Settings::load();
+        if s.export_dir.is_empty() {
+            return Err("请先在设置中选择导出目录".into());
+        }
+        let out_dir = Path::new(&s.export_dir);
+        std::fs::create_dir_all(out_dir).map_err(|e| format!("建导出目录失败:{e}"))?;
+        let db = Library::open()?;
+        let media_id = db
+            .find_media(&src)?
+            .map(|m| m.id)
+            .ok_or_else(|| "源未入库,请先扫描".to_string())?;
+        let srcp = Path::new(&src);
+        let stem_base = srcp.file_stem().unwrap().to_string_lossy().into_owned();
+        let stem = format!("{stem_base}_T{:07.3}", center);
+        let id = livephoto_id(now_ms());
+        let cover = extract_cover(srcp, center)?;
+        let video = cut_window(srcp, start, end - start, true)?;
+        let jpg = compose_vivo_cover(&cover, &id).map_err(|e| e.to_string())?;
+        let mp4 = attach_vivo_uuid_box(&video, &id);
+        let jpg_path = out_dir.join(format!("{stem}.jpg"));
+        std::fs::write(&jpg_path, &jpg).map_err(|e| format!("写 {stem}.jpg 失败:{e}"))?;
+        std::fs::write(out_dir.join(format!("{stem}.mp4")), &mp4)
+            .map_err(|e| format!("写 {stem}.mp4 失败:{e}"))?;
+        db.record_export(media_id, mode, center, start, end, s.window_w, &jpg_path.to_string_lossy())?;
+        Ok(jpg_path.to_string_lossy().into_owned())
+    })
+    .await
+    .map_err(|e| format!("导出线程失败:{e}"))?
 }
 
 #[tauri::command]
@@ -340,6 +458,13 @@ fn now_ms() -> u128 {
         .as_millis()
 }
 
+fn now_secs() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -351,6 +476,11 @@ pub fn run() {
             get_settings,
             save_settings,
             reset_settings,
+            load_flags,
+            save_flags,
+            probe_media,
+            all_flags,
+            export_cliplet,
             open_dir
         ])
         .run(tauri::generate_context!())

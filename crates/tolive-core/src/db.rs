@@ -185,11 +185,12 @@ impl Library {
         Ok(())
     }
 
-    /// 快速模式导出落库(mode = 0)
+    /// 导出落库(mode:0 快速 / 1 精选)
     #[allow(clippy::too_many_arguments)]
     pub fn record_export(
         &self,
         media_id: i64,
+        mode: i64,
         center_t: f64,
         start_t: f64,
         end_t: f64,
@@ -203,8 +204,8 @@ impl Library {
         self.conn
             .execute(
                 "INSERT INTO cliplet (media_id, mode, center_t, start_t, end_t, window_w, cover_from, export_state, export_path, created_at)
-                 VALUES (?1, 0, ?2, ?3, ?4, ?5, 'center', 1, ?6, ?7)",
-                rusqlite::params![media_id, center_t, start_t, end_t, window_w, export_path, now],
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'center', 1, ?7, ?8)",
+                rusqlite::params![media_id, mode, center_t, start_t, end_t, window_w, export_path, now],
             )
             .map_err(|e| format!("记录导出失败:{e}"))?;
         Ok(())

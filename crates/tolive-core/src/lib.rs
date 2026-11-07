@@ -11,6 +11,7 @@ pub mod probes;
 pub mod quick_pick;
 pub mod rng;
 pub mod settings;
+pub mod sidecar;
 pub mod types;
 
 pub use probes::Probes;
