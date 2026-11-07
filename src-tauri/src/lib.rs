@@ -202,15 +202,17 @@ struct ThumbJob {
     id: i64,
     path: String,
     filename: String,
-    lrf: bool,
     source: PathBuf,
     count: usize,
     root: PathBuf,
     duration: f64,
 }
 
-/// 素材库:增量扫描 + 缩略条(复用缓存,缺的 4 路 ffmpeg 并发现做),逐文件回报进度。
-/// 异步命令 + spawn_blocking:重活全部离开主线程,UI 不冻结(D17)。
+/// worker 产出的缩略结果:(media_id, 源路径, 缓存目录, 缩略文件)
+type ThumbResult = (i64, String, PathBuf, Vec<String>);
+
+/// 素材库扫描:纯增量扫描(path+size+mtime,新文件 8 线程并行 ffprobe)。
+/// **不生成缩略条**——快速模式不等预览(D18);缩略条由 generate_thumbs 后台补齐。
 #[tauri::command]
 async fn scan_dir(app: AppHandle, dir: String) -> Result<Vec<MediaCard>, String> {
     if dir.is_empty() {
@@ -223,116 +225,135 @@ async fn scan_dir(app: AppHandle, dir: String) -> Result<Vec<MediaCard>, String>
         if total == 0 {
             return Ok(vec![]);
         }
-        let done = AtomicUsize::new(0);
-        let mut cards: Vec<Option<MediaCard>> = vec![None; total];
-        let mut jobs: Vec<ThumbJob> = Vec::new();
-
+        let mut cards: Vec<MediaCard> = Vec::with_capacity(total);
         for (idx, r) in records.iter().enumerate() {
-            let cached = db.find_media(&r.path)?.and_then(|m| m.thumb_dir);
-            if let Some(td) = &cached {
-                let tf = list_thumb_files(Path::new(td));
-                if tf.len() >= 4 {
-                    // 缓存命中:直接出卡
-                    let d = done.fetch_add(1, Ordering::Relaxed) + 1;
-                    let _ = app.emit(
-                        "scan-progress",
-                        Progress { done: d, total, filename: r.filename.clone() },
-                    );
-                    cards[idx] = Some(MediaCard {
-                        id: r.id,
-                        path: r.path.clone(),
-                        filename: r.filename.clone(),
-                        duration: r.duration,
-                        lrf: find_lrf(Path::new(&r.path)).is_some(),
-                        thumbs: tf,
-                    });
-                    continue;
-                }
-            }
-            let lrf = find_lrf(Path::new(&r.path));
-            let source = lrf.clone().unwrap_or_else(|| PathBuf::from(&r.path));
-            let key = fnv1a_hex(&format!(
-                "{}|{}|{}",
-                r.path,
-                Path::new(&r.path).metadata().map(|m| m.len()).unwrap_or(0),
-                mtime_secs(Path::new(&r.path))
-            ));
-            jobs.push(ThumbJob {
+            let thumbs = db
+                .find_media(&r.path)?
+                .and_then(|m| m.thumb_dir)
+                .map(|td| list_thumb_files(Path::new(&td)))
+                .unwrap_or_default();
+            let _ = app.emit(
+                "scan-progress",
+                Progress { done: idx + 1, total, filename: r.filename.clone() },
+            );
+            cards.push(MediaCard {
                 id: r.id,
                 path: r.path.clone(),
                 filename: r.filename.clone(),
-                lrf: lrf.is_some(),
-                source,
-                count: filmstrip_count(r.duration),
-                root: tolive_home().join("thumbs").join(key),
                 duration: r.duration,
+                lrf: find_lrf(Path::new(&r.path)).is_some(),
+                thumbs,
             });
         }
-
-        // 缩略条:4 路 ffmpeg 并发;进度原子计数,事件实时推送
-        let warnings: Mutex<Vec<String>> = Mutex::new(Vec::new());
-        if !jobs.is_empty() {
-            std::thread::scope(|s| {
-                let chunk = jobs.len().div_ceil(4).max(1);
-                let done_ref = &done;
-                let app_ref = &app;
-                let warnings_ref = &warnings;
-                jobs
-                    .chunks(chunk)
-                    .zip(cards.chunks_mut(chunk))
-                    .for_each(|(job_chunk, card_chunk)| {
-                        s.spawn(move || {
-                            for (j, slot) in job_chunk.iter().zip(card_chunk.iter_mut()) {
-                                let res =
-                                    extract_filmstrip(&j.source, j.count, &j.root, j.duration);
-                                let d = done_ref.fetch_add(1, Ordering::Relaxed) + 1;
-                                let _ = app_ref.emit(
-                                    "scan-progress",
-                                    Progress {
-                                        done: d,
-                                        total,
-                                        filename: j.filename.clone(),
-                                    },
-                                );
-                                let thumbs = match res {
-                                    Ok(paths) => paths
-                                        .iter()
-                                        .map(|p| p.to_string_lossy().into_owned())
-                                        .collect(),
-                                    Err(e) => {
-                                        warnings_ref.lock().unwrap().push(format!(
-                                            "缩略条生成失败({}):{e}",
-                                            j.filename
-                                        ));
-                                        Vec::new()
-                                    }
-                                };
-                                *slot = Some(MediaCard {
-                                    id: j.id,
-                                    path: j.path.clone(),
-                                    filename: j.filename.clone(),
-                                    duration: j.duration,
-                                    lrf: j.lrf,
-                                    thumbs,
-                                });
-                            }
-                        });
-                    });
-            });
-        }
-
-        for w in warnings.into_inner().unwrap_or_default() {
-            let _ = app.emit("scan-warning", w);
-        }
-
-        let out: Vec<MediaCard> = cards.into_iter().flatten().collect();
-        if out.len() != total {
-            return Err("扫描结果不完整,请重试".into());
-        }
-        Ok(out)
+        Ok(cards)
     })
     .await
     .map_err(|e| format!("扫描线程失败:{e}"))?
+}
+
+/// thumb-ready 事件载荷:某素材的胶片条就绪
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct ThumbReady {
+    path: String,
+    thumbs: Vec<String>,
+}
+
+/// 后台补齐缩略条:4 路 ffmpeg 并发,逐文件发 thumb-ready 事件;不阻塞任何流程(D18)。
+#[tauri::command]
+async fn generate_thumbs(app: AppHandle, dir: String) -> Result<usize, String> {
+    if dir.is_empty() {
+        return Ok(0);
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let db = Library::open()?;
+        let records = scan_records(&db, &dir)?;
+        let jobs: Vec<ThumbJob> = records
+            .iter()
+            .filter_map(|r| {
+                let cached = db.find_media(&r.path).ok().flatten().and_then(|m| m.thumb_dir);
+                if let Some(td) = &cached
+                    && list_thumb_files(Path::new(td)).len() >= 4
+                {
+                    return None;
+                }
+                let lrf = find_lrf(Path::new(&r.path));
+                let source = lrf.clone().unwrap_or_else(|| PathBuf::from(&r.path));
+                let key = fnv1a_hex(&format!(
+                    "{}|{}|{}",
+                    r.path,
+                    Path::new(&r.path).metadata().map(|m| m.len()).unwrap_or(0),
+                    mtime_secs(Path::new(&r.path))
+                ));
+                Some(ThumbJob {
+                    id: r.id,
+                    path: r.path.clone(),
+                    filename: r.filename.clone(),
+                    source,
+                    count: filmstrip_count(r.duration),
+                    root: tolive_home().join("thumbs").join(key),
+                    duration: r.duration,
+                })
+            })
+            .collect();
+        let total = jobs.len();
+        if total == 0 {
+            return Ok(0);
+        }
+        let done = AtomicUsize::new(0);
+        let ok = AtomicUsize::new(0);
+        let results: Mutex<Vec<ThumbResult>> = Mutex::new(Vec::new());
+        let warnings: Mutex<Vec<String>> = Mutex::new(Vec::new());
+        std::thread::scope(|s| {
+            let chunk = jobs.len().div_ceil(4).max(1);
+            let done_ref = &done;
+            let ok_ref = &ok;
+            let app_ref = &app;
+            let results_ref = &results;
+            let warnings_ref = &warnings;
+            jobs.chunks(chunk).for_each(|job_chunk| {
+                s.spawn(move || {
+                    for j in job_chunk {
+                        let res = extract_filmstrip(&j.source, j.count, &j.root, j.duration);
+                        let d = done_ref.fetch_add(1, Ordering::Relaxed) + 1;
+                        let _ = app_ref.emit(
+                            "scan-progress",
+                            Progress { done: d, total, filename: j.filename.clone() },
+                        );
+                        match res {
+                            Ok(paths) => {
+                                ok_ref.fetch_add(1, Ordering::Relaxed);
+                                results_ref.lock().unwrap().push((
+                                    j.id,
+                                    j.path.clone(),
+                                    j.root.clone(),
+                                    paths
+                                        .iter()
+                                        .map(|p| p.to_string_lossy().into_owned())
+                                        .collect(),
+                                ));
+                            }
+                            Err(e) => warnings_ref
+                                .lock()
+                                .unwrap()
+                                .push(format!("缩略条生成失败({}):{e}", j.filename)),
+                        }
+                    }
+                });
+            });
+        });
+        // worker 不碰 SQLite(Connection 非 Sync);落库与事件由协调线程完成
+        for (id, path, root, thumbs) in results.into_inner().unwrap_or_default() {
+            db.set_thumb_dir(id, &root.to_string_lossy())?;
+            let _ = app.emit("thumb-ready", ThumbReady { path, thumbs });
+        }
+        for w in warnings.into_inner().unwrap_or_default() {
+            let _ = app.emit("scan-warning", w);
+        }
+        Ok(ok.load(Ordering::Relaxed))
+    })
+    .await
+    .map_err(|e| format!("缩略线程失败:{e}"))?
 }
 
 #[tauri::command]
@@ -580,6 +601,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             scan_dir,
+            generate_thumbs,
             export_quick,
             recent_exports,
             get_settings,

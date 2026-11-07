@@ -136,10 +136,15 @@
     const un3 = listen<string>("scan-warning", (e) => {
       appendLog(e.payload, "err");
     });
+    const un4 = listen<{ path: string; thumbs: string[] }>("thumb-ready", (e) => {
+      const { path, thumbs } = e.payload;
+      cards = cards.map((m) => (m.path === path ? { ...m, thumbs } : m));
+    });
     return () => {
       un.then((f) => f());
       un2.then((f) => f());
       un3.then((f) => f());
+      un4.then((f) => f());
     };
   });
 
@@ -204,6 +209,12 @@
     try {
       cards = await invoke<MediaCard[]>("scan_dir", { dir });
       appendLog(`素材库就绪:${cards.length} 个视频`, "ok");
+      // 后台补缩略条(D18):不阻塞扫描完成,更不阻塞导出
+      invoke<number>("generate_thumbs", { dir })
+        .then((n) => {
+          if (n > 0) appendLog(`缩略条已补齐:${n} 个`, "ok");
+        })
+        .catch((e) => appendLog(String(e), "err"));
     } catch (e) {
       errMsg = String(e);
       appendLog(String(e), "err");

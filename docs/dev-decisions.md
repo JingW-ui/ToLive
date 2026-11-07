@@ -144,3 +144,10 @@ v2 包(单文件 GCamera,无填充 offset)在 vivo S15 相册仍 9/9 全静态�
 4. 前端监听 `scan-warning`;首次扫描 113 个文件的预期耗时从"分钟级 + 全程冻结"降为"分钟级 + 全程可交互"。
 
 **经验**:Tauri 同步命令 = 主线程执行;任何超过几十毫秒的命令都必须 async + spawn_blocking。
+
+## D18 · 扫描提速与终端弹窗清除(2026-11-08)
+
+- **终端弹窗**:GUI 程序派生 ffmpeg/ffprobe 子进程时 Windows 默认开新控制台——8 路探测 + 4 路缩略 × 上百文件即几百个黑窗。ffmpeg 封装统一挂 `CREATE_NO_WINDOW`(0x08000000)创建标志。
+- **快速模式不再等待预览**:`scan_dir` 卸掉缩略条生成,纯增量扫描(8 线程 ffprobe 仅对新文件)——秒级返回,卡片缩略条为空时不影响导出。
+- **缩略条后台化**:新增 `generate_thumbs` 命令(扫描完成后前端异步触发),4 路 ffmpeg 并发逐文件生成,每完成一个发 `thumb-ready` 事件,前端逐卡填充胶片条;全部走完发完成日志。缩略生成与导出互不阻塞。
+- worker 线程不触碰 SQLite(rusqlite Connection 非 Sync):缩略结果经 Mutex 收集,由协调线程统一落库并发事件。

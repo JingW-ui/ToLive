@@ -9,13 +9,25 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 static SEQ: AtomicUsize = AtomicUsize::new(0);
 
+/// 构造子进程命令;GUI 程序派生时抑制控制台窗口(D18)
+fn command(prog: &str) -> Command {
+    let mut c = Command::new(prog);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        c.creation_flags(CREATE_NO_WINDOW);
+    }
+    c
+}
+
 fn tmp_path(ext: &str) -> PathBuf {
     let n = SEQ.fetch_add(1, Ordering::Relaxed);
     std::env::temp_dir().join(format!("tolive_{}_{n}.{ext}", std::process::id()))
 }
 
 fn run_ffmpeg(args: &[String]) -> Result<(), String> {
-    let out = Command::new("ffmpeg")
+    let out = command("ffmpeg")
         .args(args)
         .output()
         .map_err(|e| format!("启动 ffmpeg 失败(需要 PATH 中有 ffmpeg):{e}"))?;
@@ -29,7 +41,7 @@ fn run_ffmpeg(args: &[String]) -> Result<(), String> {
 
 /// 读视频流时长(秒);失败返回 None(调用方决定跳过或重试)
 pub fn probe_duration(src: &Path) -> Option<f64> {
-    let out = Command::new("ffprobe")
+    let out = command("ffprobe")
         .args([
             "-v",
             "error",
@@ -49,7 +61,7 @@ pub fn probe_duration(src: &Path) -> Option<f64> {
 
 /// 读视频元信息:(时长秒, 帧率 fps, 宽, 高)。帧率来自 r_frame_rate("24000/1001" 形式)。
 pub fn probe_video(src: &Path) -> Option<(f64, f64, i64, i64)> {
-    let out = Command::new("ffprobe")
+    let out = command("ffprobe")
         .args([
             "-v",
             "error",
@@ -144,7 +156,7 @@ pub fn extract_filmstrip(
     if duration <= 0.0 || count == 0 {
         return Err("时长或张数非法".into());
     }
-    let out = Command::new("ffmpeg")
+    let out = command("ffmpeg")
         .args([
             "-v",
             "error",
