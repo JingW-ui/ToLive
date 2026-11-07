@@ -1,0 +1,21 @@
+# Rust
+/target/
+**/*.rs.bk
+
+# Node / frontend
+node_modules/
+dist/
+
+# Tauri generated
+src-tauri/gen/
+
+# Local logs / scratch
+*.log
+*.tmp
+
+# OS
+.DS_Store
+Thumbs.db
+
+# 本地产物(真机验证包)
+/validation-pack/
