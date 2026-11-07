@@ -44,8 +44,67 @@
     msg: string;
     kind: "info" | "ok" | "warn" | "err";
   }
+  interface Flag {
+    id: string;
+    center_t: number;
+    start_t: number;
+    end_t: number;
+    cover_from: string;
+    jitter_applied: number;
+    marked_junk: boolean;
+  }
+  interface FlaggedMedia {
+    path: string;
+    filename: string;
+    duration: number;
+    flags: Flag[];
+  }
+  interface MediaProbe {
+    duration: number;
+    fps: number;
+    width: number;
+    height: number;
+    lrfPath: string | null;
+  }
+  interface PickerMedia {
+    path: string;
+    filename: string;
+    duration: number;
+    fps: number;
+    lrfPath: string | null;
+    thumbs: string[];
+  }
 
+  type View = "quick" | "picker" | "records" | "logs" | "settings";
+
+  let view = $state<View>("quick");
+  let settings = $state<Settings | null>(null);
+  let draft = $state<Settings | null>(null);
+  let saved = $state(false);
+  let cards = $state<MediaCard[]>([]);
+  let scanning = $state(false);
+  let scanProgress = $state<Progress>({ done: 0, total: 0, filename: "" });
+  let exporting = $state(false);
+  let progress = $state<Progress>({ done: 0, total: 0, filename: "" });
+  let report = $state<ExportReport | null>(null);
+  let exports = $state<ExportRow[]>([]);
+  let errMsg = $state("");
   let lastScanned = $state("");
+  let flagCounts = $state<Record<string, number>>({});
+
+  // —— 人工精选(M3)——
+  let pickerOpen = $state(false);
+  let pm = $state<PickerMedia | null>(null);
+  let flags = $state<Flag[]>([]);
+  let selId = $state<string | null>(null);
+  let pxPerSec = $state(60);
+  let curTime = $state(0);
+  let playing = $state(false);
+  let videoEl = $state<HTMLVideoElement | null>(null);
+  let trackEl = $state<HTMLDivElement | null>(null);
+  let undoStack: Flag[][] = [];
+  let redoStack: Flag[][] = [];
+  let saveTimer: ReturnType<typeof setTimeout> | null = null;
 
   let log = $state<LogLine[]>([]);
   let logSeq = 0;
