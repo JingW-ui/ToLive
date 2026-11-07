@@ -100,3 +100,5 @@ v2 包(单文件 GCamera,无填充 offset)在 vivo S15 相册仍 9/9 全静态�
 3. **PRD §9.2「安卓动态照片 = 单文件 jpg」的前提对 vivo S15 不成立**;v1/v2 失败根因即此(识别层不走 GCamera 路径),offset 补齐(D12)只是顺带修复。
 
 **裁定**:vivo 认证目标的交付格式改为「Mimo 兼容配对」(`tolive-mp::vivo` 模块):H.264 Baseline 转码 + 同名配对 + 双端凭据。GCamera 单文件合成器保留(小米/三星目标待真机验证,T2/T3)。PRD §9.2 / §14.3 随 v0.4 重写:vivo 达标口径 = 「同名配对在相册可长按播放」。
+
+**round3 结果(2026-11-07)**:v3 验证包(9 组 Mimo 兼容配对)在 vivo S15 相册**播放成功**(用户确认)。vivo 达标路径打通。§14.3 的 30/30 全量验收与机型矩阵留待正式验证阶段;实测产物为 H.264 **Constrained** Baseline(libx264 `-profile:v baseline` 所致),兼容面比 Mimo 的 Baseline 更保守,通过。
