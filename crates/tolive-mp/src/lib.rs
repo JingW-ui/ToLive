@@ -7,6 +7,8 @@
 
 pub mod compose;
 pub mod jpeg;
+pub mod vivo;
 pub mod xmp;
 
 pub use compose::{compose_motion_photo_jpg, split_motion_photo_jpg, ComposeError};
+pub use vivo::{attach_vivo_uuid_box, compose_vivo_cover, livephoto_id, vivo_payload};

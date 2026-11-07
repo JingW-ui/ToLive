@@ -87,3 +87,16 @@ PRD §9.2.1 / §14.3 写「`MicroVideoOffset` 必须等于封面 JPEG 的实际�
 **v2 措施(仅动嫌疑 1,单变量)**:删除占位符机制——D11 勘误后 offset = 视频段长度,合成前已知,XMP 直接写**无填充十进制**。重新生成 v2 验证包。
 
 **对照样本征集**:请用户用 vivo 相机开「动态照片」拍一张,USB 拷到 PC(目录待定),用 inspect 工具做字节级 diff,以真机格式为准修正 XMP。
+
+## D13 · vivo 格式地面真值:Mimo 同款「同名配对 + vivo 凭据」(2026-11-07)
+
+v2 包(单文件 GCamera,无填充 offset)在 vivo S15 相册仍 9/9 全静态。用户随后提供两份参考样本,给出决定性答案:
+
+1. **vivo 相机自产动态照片**(IMG_20261107_214050.jpg):JPEG 内**无视频、无 XMP**,EOI 后带 `vivo{JSON}` + `cameralbum` 凭据,JSON 含 `com.android.camera.livephoto` ID(28 字符:`18位纳秒级时间戳 + e + 9个0`)、`version:2012`、`takenmodel:"vivo S15"` 等键;`module: live_photo` 写在 Exif。视频不在本文件内(相册库配对)。
+2. **DJI Mimo 导出**(S15 相册可播放的已知良好行为,即 ToLive 要对齐的交付形态):**JPEG + MP4 同名配对,不是单文件 append**:
+   - JPEG = 普通封面 + EOI 后追加 **144 字节凭据**:`vivo{"com.android.camera.livephoto":"<28位ID>","version":2014}` + u32_be(JSON长度) + `cameralbum` + `21 00 00 00 2F` + ID + `FF FF FF FF` + 11 字节固定魔数(`1B 2A 39 48 57 66 75 84 93 A2 B3`,三份样本逐字节一致);
+   - MP4 = H.264 **Baseline** 1080p24、整 3.000s、faststart(Lavf61,同为 ffmpeg 转码),文件末尾追加**同一份凭据**,包在顶层 `uuid` 盒(usertype `vivoMediaExtInfo`,盒长 0xA8 = 8+16+144)内;
+   - 配对 = 同名 + 双端同 ID;ID 取 Mimo 形态:13 位 unix 毫秒 + 15 个 0(28 字符)。
+3. **PRD §9.2「安卓动态照片 = 单文件 jpg」的前提对 vivo S15 不成立**;v1/v2 失败根因即此(识别层不走 GCamera 路径),offset 补齐(D12)只是顺带修复。
+
+**裁定**:vivo 认证目标的交付格式改为「Mimo 兼容配对」(`tolive-mp::vivo` 模块):H.264 Baseline 转码 + 同名配对 + 双端凭据。GCamera 单文件合成器保留(小米/三星目标待真机验证,T2/T3)。PRD §9.2 / §14.3 随 v0.4 重写:vivo 达标口径 = 「同名配对在相册可长按播放」。
