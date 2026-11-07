@@ -1,0 +1,65 @@
+:root {
+  color-scheme: dark;
+  font-family: "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+  font-size: 14px;
+  color: #e6e8ee;
+  background: #14161c;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  background: linear-gradient(180deg, #14161c 0%, #191c25 100%);
+}
+
+button {
+  font: inherit;
+  border: 1px solid #3a4054;
+  background: #262b3a;
+  color: #e6e8ee;
+  border-radius: 8px;
+  padding: 7px 14px;
+  cursor: pointer;
+}
+
+button:hover:not(:disabled) {
+  background: #303748;
+}
+
+button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+button.primary {
+  background: #2563eb;
+  border-color: #2563eb;
+  font-weight: 600;
+}
+
+button.primary:hover:not(:disabled) {
+  background: #1d4fd7;
+}
+
+input,
+select {
+  font: inherit;
+  background: #1d212c;
+  border: 1px solid #3a4054;
+  color: #e6e8ee;
+  border-radius: 8px;
+  padding: 7px 10px;
+}
+
+input[readonly] {
+  color: #9aa3b5;
+}
+
+input:focus,
+select:focus {
+  outline: 1px solid #2563eb;
+}

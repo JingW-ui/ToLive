@@ -6,6 +6,7 @@
 //! 字段映射的规格裁定见 docs/dev-decisions.md D10。
 
 pub mod compose;
+pub mod ffmpeg;
 pub mod jpeg;
 pub mod vivo;
 pub mod xmp;

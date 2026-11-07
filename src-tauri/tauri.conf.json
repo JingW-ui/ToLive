@@ -1,0 +1,30 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "ToLive",
+  "version": "0.1.0",
+  "identifier": "com.tolive.app",
+  "build": {
+    "beforeDevCommand": "pnpm --dir ../app dev",
+    "devUrl": "http://localhost:5173",
+    "beforeBuildCommand": "pnpm --dir ../app build",
+    "frontendDist": "../app/dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "ToLive · 快速模式",
+        "width": 1040,
+        "height": 820,
+        "minWidth": 880,
+        "minHeight": 640
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": false,
+    "icon": ["icons/icon.ico"]
+  }
+}

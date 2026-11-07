@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/tolive-core", "crates/tolive-mp"]
+members = ["crates/tolive-core", "crates/tolive-mp", "src-tauri"]
 
 [workspace.package]
 version = "0.1.0"

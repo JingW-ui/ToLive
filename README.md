@@ -17,9 +17,10 @@ Tauri 2 + Rust workspace + Svelte 5 + TypeScript + Vite(dev-decisions D3);FFmpeg
 ## 仓库布局
 
 ```
-crates/tolive-core   # 纯逻辑层:快速选段算法(M1 ✅ 20 单测);扫描、mp4/djmd 元数据、缩略图调度(M2)
-crates/tolive-mp     # 动态照片合成器:安卓 XMP 双轨(M1.5 ✅)/ 苹果 HEIC+MOV(M5)
-crates/tolive-app    # Tauri 壳 + Svelte 前端(M2 待建)
+crates/tolive-core   # 纯逻辑层:快速选段算法(M1 ✅ 20 单测);扫描、mp4/djmd 元数据、缩略图调度(M2.5)
+crates/tolive-mp     # 动态照片合成器:vivo 配对(M1.5 ✅ 真机通过)/ GCamera 单文件 / ffmpeg 进程封装
+src-tauri            # Tauri 2 桌面壳(M2.0 ✅ 快速模式端到端:扫描→规则预览→导出)
+app                  # Svelte 5 + Vite 前端(快速模式单屏)
 docs/                # PRD、决策记录、勘察报告、benchmark 模板
 ```
 
