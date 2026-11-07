@@ -92,3 +92,87 @@ pub fn extract_cover(src: &Path, center: f64) -> Result<Vec<u8>, String> {
     let _ = std::fs::remove_file(&tmp);
     Ok(data)
 }
+
+/// 胶片条抽帧:fps 滤镜等间隔取 count 帧,单次 ffmpeg 进程、mjpeg 管道输出。
+/// 调用方决定帧源(LRF 代理优先,无代理用正片——D14)。
+pub fn extract_filmstrip(
+    src: &Path,
+    count: usize,
+    out_dir: &Path,
+    duration: f64,
+) -> Result<Vec<PathBuf>, String> {
+    if duration <= 0.0 || count == 0 {
+        return Err("时长或张数非法".into());
+    }
+    let out = Command::new("ffmpeg")
+        .args([
+            "-v",
+            "error",
+            "-i",
+        ])
+        .arg(src)
+        .args(["-vf", &format!("fps={count}/{duration:.6}"), "-frames:v", &count.to_string(), "-f", "mjpeg", "pipe:1"])
+        .output()
+        .map_err(|e| format!("启动 ffmpeg 失败:{e}"))?;
+    if !out.status.success() {
+        let tail = String::from_utf8_lossy(&out.stderr);
+        let last = tail.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("");
+        return Err(format!("胶片条抽帧失败:{last}"));
+    }
+    let jpegs = split_jpegs(&out.stdout);
+    if jpegs.is_empty() {
+        return Err("胶片条抽帧无输出".into());
+    }
+    std::fs::create_dir_all(out_dir).map_err(|e| format!("建缩略目录失败:{e}"))?;
+    let mut paths = Vec::with_capacity(jpegs.len());
+    for (i, jpg) in jpegs.iter().enumerate() {
+        let p = out_dir.join(format!("{i:03}.jpg"));
+        std::fs::write(&p, jpg).map_err(|e| format!("写缩略失败:{e}"))?;
+        paths.push(p);
+    }
+    Ok(paths)
+}
+
+/// 把 mjpeg 管道的连续 JPEG 流按 SOI/EOI 标记切分
+fn split_jpegs(buf: &[u8]) -> Vec<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    while i + 1 < buf.len() {
+        if buf[i] == 0xFF && buf[i + 1] == 0xD8 {
+            let mut j = i + 2;
+            let mut end = None;
+            while j + 1 < buf.len() {
+                if buf[j] == 0xFF && buf[j + 1] == 0xD9 {
+                    end = Some(j + 1);
+                    break;
+                }
+                j += 1;
+            }
+            if let Some(e) = end {
+                out.push(buf[i..=e].to_vec());
+                i = e + 1;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::split_jpegs;
+
+    #[test]
+    fn splits_concatenated_jpegs() {
+        // mjpeg 管道输出 = 背靠背的完整 JPEG(FFD8…FFD9),无夹杂物
+        let a = [0xFFu8, 0xD8, 0x01, 0xFF, 0xD9];
+        let b = [0xFFu8, 0xD8, 0x02, 0x03, 0x04, 0xFF, 0xD9];
+        let mut buf = a.to_vec();
+        buf.extend_from_slice(&b);
+        let out = split_jpegs(&buf);
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0], a);
+        assert_eq!(out[1], b);
+    }
+}

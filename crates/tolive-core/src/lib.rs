@@ -6,6 +6,7 @@
 //! ([`rng::XorShift64`]),保证 Δ=0 时跨平台逐位可复现(PRD §14.1)。
 //! 规格澄清见 `docs/dev-decisions.md`。
 
+pub mod db;
 pub mod probes;
 pub mod quick_pick;
 pub mod rng;

@@ -1,12 +1,15 @@
 <script lang="ts">
-  import { invoke } from "@tauri-apps/api/core";
+  import { convertFileSrc, invoke } from "@tauri-apps/api/core";
   import { listen } from "@tauri-apps/api/event";
   import { open } from "@tauri-apps/plugin-dialog";
 
-  interface MediaSummary {
+  interface MediaCard {
+    id: number;
     path: string;
     filename: string;
     duration: number;
+    lrf: boolean;
+    thumbs: string[];
   }
   interface SampleRow {
     filename: string;
@@ -31,6 +34,14 @@
     failed: string[];
     outputDir: string;
   }
+  interface ExportRow {
+    id: number;
+    mediaFilename: string;
+    centerT: number;
+    windowW: number;
+    exportPath: string;
+    createdAt: number;
+  }
 
   type View = "quick" | "picker" | "records";
 
@@ -41,20 +52,34 @@
   let jitter = $state(0.6);
   let byLength = $state(false);
   let maxN = $state(8);
-  let mediaCount = $state<number | null>(null);
+  let cards = $state<MediaCard[]>([]);
+  let scanning = $state(false);
+  let scanProgress = $state<Progress>({ done: 0, total: 0, filename: "" });
   let preview = $state<RulePreview | null>(null);
   let exporting = $state(false);
   let progress = $state<Progress>({ done: 0, total: 0, filename: "" });
   let report = $state<ExportReport | null>(null);
+  let exports = $state<ExportRow[]>([]);
   let errMsg = $state("");
 
   $effect(() => {
     const un = listen<Progress>("export-progress", (e) => {
       progress = e.payload;
     });
+    const un2 = listen<Progress>("scan-progress", (e) => {
+      scanProgress = e.payload;
+    });
     return () => {
       un.then((f) => f());
+      un2.then((f) => f());
     };
+  });
+
+  // 进入「导出记录」页时拉取
+  $effect(() => {
+    if (view === "records") {
+      loadExports();
+    }
   });
 
   async function pickDir(which: "src" | "out") {
@@ -73,11 +98,15 @@
     errMsg = "";
     preview = null;
     report = null;
+    cards = [];
+    scanning = true;
+    scanProgress = { done: 0, total: 0, filename: "" };
     try {
-      mediaCount = (await invoke<MediaSummary[]>("scan_dir", { dir: srcDir })).length;
+      cards = await invoke<MediaCard[]>("scan_dir", { dir: srcDir });
     } catch (e) {
       errMsg = String(e);
     }
+    scanning = false;
   }
 
   async function doPlan() {
@@ -108,30 +137,34 @@
     if (report) await invoke("open_dir", { dir: report.outputDir });
   }
 
+  async function loadExports() {
+    try {
+      exports = await invoke<ExportRow[]>("recent_exports", { limit: 50 });
+    } catch (e) {
+      errMsg = String(e);
+    }
+  }
+
   const pct = $derived(
     progress.total > 0 ? Math.round((progress.done / progress.total) * 100) : 0,
+  );
+  const scanPct = $derived(
+    scanProgress.total > 0
+      ? Math.round((scanProgress.done / scanProgress.total) * 100)
+      : 0,
+  );
+  const fmtTime = $derived.by(() => (ts: number) =>
+    new Date(ts * 1000).toLocaleString("zh-CN", { hour12: false }),
   );
 </script>
 
 <div class="shell">
   <aside>
-    <div class="brand">
-      <div class="logo">T</div>
-      <div>
-        <div class="name">ToLive</div>
-        <div class="tag">动态照片工坊</div>
-      </div>
-    </div>
-
     <nav>
       <button class="nav-item" class:active={view === "quick"} onclick={() => (view = "quick")}>
         <span class="ico">⚡</span> 快速模式
       </button>
-      <button
-        class="nav-item"
-        class:active={view === "picker"}
-        onclick={() => (view = "picker")}
-      >
+      <button class="nav-item" class:active={view === "picker"} onclick={() => (view = "picker")}>
         <span class="ico">🎯</span> 人工精选 <span class="soon">M3</span>
       </button>
       <button
@@ -139,12 +172,12 @@
         class:active={view === "records"}
         onclick={() => (view = "records")}
       >
-        <span class="ico">🗂</span> 导出记录 <span class="soon">M2.5</span>
+        <span class="ico">🗂</span> 导出记录
       </button>
     </nav>
 
     <div class="foot">
-      <div class="ver">v0.1.0 · M2.0</div>
+      <div class="ver">v0.1.0 · M2.5</div>
       <div class="sub">vivo 同名配对 · D13</div>
     </div>
   </aside>
@@ -160,14 +193,44 @@
         <h2>素材</h2>
         <div class="row">
           <label>源目录</label>
-          <input readonly placeholder="选择含 DJI 视频的文件夹(递归扫描随 M2.5)" value={srcDir} />
+          <input readonly placeholder="选择含 DJI 视频的文件夹" value={srcDir} />
           <button onclick={() => pickDir("src")}>选择…</button>
-          <button onclick={doScan} disabled={!srcDir || exporting}>扫描</button>
+          <button class="primary" onclick={doScan} disabled={!srcDir || scanning || exporting}>
+            扫描
+          </button>
         </div>
-        {#if mediaCount !== null}
-          <div class="hint">已扫描 {mediaCount} 个视频 · 仅读元数据,未解码</div>
+        {#if scanning}
+          <progress max={scanProgress.total || 1} value={scanProgress.done}></progress>
+          <div class="hint">
+            扫描 / 生成缩略条 {scanProgress.done}/{scanProgress.total} · {scanPct}% ·
+            <span class="mono">{scanProgress.filename}</span>
+          </div>
+        {:else if cards.length > 0}
+          <div class="hint">已入库 {cards.length} 个视频 · 仅读元数据,未解码 · 缩略条已缓存</div>
         {/if}
       </section>
+
+      {#if cards.length > 0}
+        <section class="card">
+          <h2>素材库({cards.length})</h2>
+          <div class="grid">
+            {#each cards as m (m.path)}
+              <div class="filmcard">
+                <div class="strip">
+                  {#each m.thumbs as t (t)}
+                    <img src={convertFileSrc(t)} loading="lazy" alt="" draggable="false" />
+                  {/each}
+                </div>
+                <div class="meta">
+                  <span class="fname" title={m.path}>{m.filename}</span>
+                  <span class="badge">{m.duration.toFixed(1)}s</span>
+                  {#if m.lrf}<span class="badge dim">LRF</span>{/if}
+                </div>
+              </div>
+            {/each}
+          </div>
+        </section>
+      {/if}
 
       <section class="card">
         <h2>导出</h2>
@@ -202,10 +265,12 @@
             </select>
           {/if}
           <span class="grow"></span>
-          <button class="primary" onclick={doPlan} disabled={!srcDir || exporting}>
-            规则预览
-          </button>
-          <button class="primary" onclick={doExport} disabled={!srcDir || !exportDir || exporting}>
+          <button onclick={doPlan} disabled={!srcDir || scanning || exporting}>规则预览</button>
+          <button
+            class="primary"
+            onclick={doExport}
+            disabled={!srcDir || !exportDir || scanning || exporting}
+          >
             开始导出
           </button>
         </div>
@@ -220,7 +285,7 @@
           <h2>规则预览</h2>
           <div class="stats">
             <div class="stat">
-              <div class="num accent">{preview.clipletTotal}</div>
+              <div class="num">{preview.clipletTotal}</div>
               <div class="lab">预计生成(张)</div>
             </div>
             <div class="stat">
@@ -228,11 +293,11 @@
               <div class="lab">正常视频</div>
             </div>
             <div class="stat">
-              <div class="num warn">{preview.skipped.length}</div>
+              <div class="num dim">{preview.skipped.length}</div>
               <div class="lab">跳过(&lt;3s)</div>
             </div>
             <div class="stat">
-              <div class="num warn">{preview.degraded.length}</div>
+              <div class="num dim">{preview.degraded.length}</div>
               <div class="lab">已降级为 1 张</div>
             </div>
           </div>
@@ -259,8 +324,8 @@
         <section class="card">
           <h2>
             {#if report.failed.length === 0}
-              <span class="ok">✓</span> {report.ok} 张导出成功{:else}
-              <span class="warn">⚠</span> {report.ok} 张成功 · {report.failed.length} 张失败{/if}
+              <span class="strong">✓</span> {report.ok} 张导出成功{:else}
+              <span class="dim">⚠</span> {report.ok} 张成功 · {report.failed.length} 张失败{/if}
           </h2>
           {#if report.failed.length > 0}
             <ul class="samples">
@@ -287,13 +352,34 @@
     {:else}
       <div class="page-head">
         <h1>导出记录</h1>
-        <div class="sub">SQLite 库(PRD §10.1)· 可复查、可重试、可反悔</div>
+        <div class="sub">SQLite 库(PRD §10.1)· 最近 50 条 · 可复查</div>
       </div>
-      <div class="placeholder">
-        <div class="ph-icon">🗂</div>
-        <h2>随 M2.5 里程碑到来</h2>
-        <p>library.db 落地后,这里按日期/设备列出历史导出,支持失败项一键重试。</p>
-      </div>
+      <section class="card">
+        {#if exports.length === 0}
+          <div class="hint">还没有导出记录——去快速模式跑一批。</div>
+        {:else}
+          <table>
+            <thead>
+              <tr>
+                <th>时间</th>
+                <th>源视频</th>
+                <th>中心</th>
+                <th>窗宽</th>
+              </tr>
+            </thead>
+            <tbody>
+              {#each exports as x (x.id)}
+                <tr>
+                  <td class="mono">{fmtTime(x.createdAt)}</td>
+                  <td class="mono" title={x.exportPath}>{x.mediaFilename}</td>
+                  <td class="mono">T{x.centerT.toFixed(3)}</td>
+                  <td class="mono">{x.windowW.toFixed(1)}s</td>
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+        {/if}
+      </section>
     {/if}
   </main>
 </div>
@@ -306,45 +392,13 @@
   }
 
   aside {
-    width: 224px;
+    width: 200px;
     flex: none;
     display: flex;
     flex-direction: column;
     background: #0d0d10;
     border-right: 1px solid rgba(255, 255, 255, 0.07);
-    padding: 18px 12px 14px;
-  }
-
-  .brand {
-    display: flex;
-    gap: 10px;
-    align-items: center;
-    padding: 4px 8px 20px;
-  }
-
-  .logo {
-    width: 34px;
-    height: 34px;
-    border-radius: 8px;
-    background: #f2f2f2;
-    color: #000;
-    font-weight: 700;
-    font-size: 18px;
-    display: grid;
-    place-items: center;
-  }
-
-  .name {
-    font-size: 17px;
-    font-weight: 700;
-    letter-spacing: 0.5px;
-    color: #fff;
-  }
-
-  .tag {
-    font-size: 11px;
-    color: rgba(255, 255, 255, 0.4);
-    margin-top: 1px;
+    padding: 16px 10px 12px;
   }
 
   nav {
@@ -412,12 +466,12 @@
   main {
     flex: 1;
     overflow-y: auto;
-    padding: 26px 30px 40px;
+    padding: 24px 28px 40px;
     background: #0a0a0c;
   }
 
   .page-head {
-    margin-bottom: 18px;
+    margin-bottom: 16px;
   }
 
   .page-head h1 {
@@ -498,6 +552,66 @@
     font-family: Consolas, monospace;
   }
 
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+    gap: 12px;
+  }
+
+  .filmcard {
+    background: rgba(255, 255, 255, 0.03);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 10px;
+    overflow: hidden;
+    transition: border-color 0.15s;
+  }
+
+  .filmcard:hover {
+    border-color: rgba(255, 255, 255, 0.28);
+  }
+
+  .strip {
+    display: flex;
+    height: 64px;
+  }
+
+  .strip img {
+    flex: 1;
+    min-width: 0;
+    object-fit: cover;
+    display: block;
+  }
+
+  .meta {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 10px;
+  }
+
+  .fname {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 12px;
+    color: rgba(255, 255, 255, 0.8);
+  }
+
+  .badge {
+    font-size: 11px;
+    color: rgba(255, 255, 255, 0.75);
+    background: rgba(255, 255, 255, 0.08);
+    border-radius: 999px;
+    padding: 1px 8px;
+    flex: none;
+  }
+
+  .badge.dim {
+    color: rgba(255, 255, 255, 0.4);
+  }
+
   .stats {
     display: flex;
     gap: 12px;
@@ -519,11 +633,7 @@
     color: #fff;
   }
 
-  .stat .num.accent {
-    color: #fff;
-  }
-
-  .stat .num.warn {
+  .stat .num.dim {
     color: rgba(255, 255, 255, 0.45);
   }
 
@@ -551,8 +661,12 @@
     word-break: break-all;
   }
 
-  .ok {
+  .strong {
     color: #fff;
+  }
+
+  .dim {
+    color: rgba(255, 255, 255, 0.45);
   }
 
   .error {
@@ -587,6 +701,33 @@
     max-width: 420px;
     font-size: 13px;
     line-height: 1.8;
+  }
+
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 13px;
+  }
+
+  th {
+    text-align: left;
+    color: rgba(255, 255, 255, 0.4);
+    font-weight: 500;
+    padding: 6px 10px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+  }
+
+  td {
+    padding: 7px 10px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+    color: rgba(255, 255, 255, 0.75);
+  }
+
+  td.mono {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    max-width: 320px;
   }
 
   progress {

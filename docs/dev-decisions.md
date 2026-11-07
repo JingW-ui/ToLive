@@ -102,3 +102,12 @@ v2 包(单文件 GCamera,无填充 offset)在 vivo S15 相册仍 9/9 全静态�
 **裁定**:vivo 认证目标的交付格式改为「Mimo 兼容配对」(`tolive-mp::vivo` 模块):H.264 Baseline 转码 + 同名配对 + 双端凭据。GCamera 单文件合成器保留(小米/三星目标待真机验证,T2/T3)。PRD §9.2 / §14.3 随 v0.4 重写:vivo 达标口径 = 「同名配对在相册可长按播放」。
 
 **round3 结果(2026-11-07)**:v3 验证包(9 组 Mimo 兼容配对)在 vivo S15 相册**播放成功**(用户确认)。vivo 达标路径打通。§14.3 的 30/30 全量验收与机型矩阵留待正式验证阶段;实测产物为 H.264 **Constrained** Baseline(libx264 `-profile:v baseline` 所致),兼容面比 Mimo 的 Baseline 更保守,通过。
+
+## D14 · M2.5 落地口径:SQLite 库 / 增量扫描 / 代理缩略条(2026-11-07)
+
+- **库**:`~/.tolive/library.db`(rusqlite bundled,WAL),schema 对齐 §10.1 并新增 `lrf_path` 列;`codec/width/fps/has_gps/device_model` 列已建,值随 M2.6 的 mp4 box 解析回填(djmd 免依赖读设备/GPS)。
+- **增量扫描**:按 path + size + mtime 判变;命中且 duration>0 即复用(不再 ffprobe);sha256 后台校验与递归子目录留待后续。
+- **缩略胶片条**:N = clamp(⌈T/8⌉, 4, 16)(§5.1);帧源优先级本期实现 **LRF > 正片**(MJPEG 轨优先留 M2.6,需逐文件探测流索引);fps 滤镜单次 ffmpeg 管道抽全帧(mjpeg pipe → SOI/EOI 切分),fps 边界偶发少 1 帧,UI 按实际帧数渲染;缓存键 fnv1a(path|size|mtime) → `~/.tolive/thumbs/<key>/NNN.jpg`(sha256 留待 §10.1 完整实现)。
+- **UI 资产**:缩略经 Tauri assetProtocol(`$HOME/.tolive/**`)渲染,不走 base64;为此 src-tauri 启用 `protocol-asset` feature。
+- **导出记录**:导出随写 cliplet 表(export_state=1),「导出记录」页展示最近 50 条(时间/源/中心/窗宽)。
+- **环境备忘**:Windows 下中途 kill 编译进程会损坏 cargo 增量缓存,表现为 rustc `STATUS_STACK_BUFFER_OVERRUN`;以 `CARGO_INCREMENTAL=0` 重编可恢复。Rust 侧源码变更后必须 `cargo clean -p tolive-app --release` 再编,前端 dist 变化不会触发壳重编。
