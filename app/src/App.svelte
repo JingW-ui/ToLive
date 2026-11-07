@@ -326,8 +326,8 @@
     width: 34px;
     height: 34px;
     border-radius: 8px;
-    background: #2e6bff;
-    color: #fff;
+    background: #f2f2f2;
+    color: #000;
     font-weight: 700;
     font-size: 18px;
     display: grid;
@@ -373,9 +373,10 @@
   }
 
   .nav-item.active {
-    background: rgba(46, 107, 255, 0.16);
+    background: rgba(255, 255, 255, 0.1);
     color: #fff;
     border: none;
+    box-shadow: inset 2px 0 0 #f2f2f2;
   }
 
   .nav-item .ico {
@@ -519,11 +520,11 @@
   }
 
   .stat .num.accent {
-    color: #4d82ff;
+    color: #fff;
   }
 
   .stat .num.warn {
-    color: #e0b25c;
+    color: rgba(255, 255, 255, 0.45);
   }
 
   .stat .lab {
@@ -542,22 +543,22 @@
   }
 
   .samples code {
-    color: #d6b35c;
+    color: rgba(255, 255, 255, 0.85);
   }
 
   .bad {
-    color: #e08a8a;
+    color: rgba(255, 255, 255, 0.5);
     word-break: break-all;
   }
 
   .ok {
-    color: #57c47a;
+    color: #fff;
   }
 
   .error {
-    border-color: rgba(224, 138, 138, 0.35);
-    background: rgba(224, 138, 138, 0.06);
-    color: #e0a9a9;
+    border-color: rgba(255, 255, 255, 0.25);
+    background: rgba(255, 255, 255, 0.04);
+    color: rgba(255, 255, 255, 0.8);
   }
 
   .placeholder {

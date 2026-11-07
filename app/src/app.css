@@ -40,15 +40,15 @@ button:disabled {
 }
 
 button.primary {
-  background: #2e6bff;
-  border-color: #2e6bff;
-  color: #fff;
+  background: #f2f2f2;
+  border-color: #f2f2f2;
+  color: #000;
   font-weight: 600;
 }
 
 button.primary:hover:not(:disabled) {
-  background: #2456d6;
-  border-color: #2456d6;
+  background: #d9d9d9;
+  border-color: #d9d9d9;
 }
 
 input,
@@ -72,11 +72,11 @@ input[readonly] {
 input:focus,
 select:focus {
   outline: none;
-  border-color: #2e6bff;
+  border-color: rgba(255, 255, 255, 0.55);
 }
 
 progress {
-  accent-color: #2e6bff;
+  accent-color: #f2f2f2;
 }
 
 ::-webkit-scrollbar {
