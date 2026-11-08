@@ -123,6 +123,37 @@
   let tlView = $state({ left: 0, w: 1200 });
   let hoverT = $state<number | null>(null);
   let scrubbing = $state(false);
+  // 预览舞台(D24):默认 fit,手动缩放/平移后停住直到再 fit
+  let stageEl = $state<HTMLDivElement | null>(null);
+  let stageScale = $state(1);
+  let stageX = $state(0);
+  let stageY = $state(0);
+  // 布局记忆(D24):旗标列表宽 / 时间轴高,localStorage 持久化
+  let flistW = $state(280);
+  let tlH = $state(180);
+  const LS_LAYOUT = "tolive.picker.layout";
+
+  function loadLayout() {
+    try {
+      const raw = localStorage.getItem(LS_LAYOUT);
+      if (!raw) return;
+      const l = JSON.parse(raw) as { flistW?: number; tlH?: number };
+      if (typeof l.flistW === "number")
+        flistW = Math.min(420, Math.max(220, l.flistW));
+      if (typeof l.tlH === "number") tlH = Math.min(380, Math.max(150, l.tlH));
+    } catch {}
+  }
+  loadLayout();
+
+  function saveLayout() {
+    try {
+      localStorage.setItem(LS_LAYOUT, JSON.stringify({ flistW, tlH }));
+    } catch {}
+  }
+
+  const stageFitted = $derived(stageScale === 1 && stageX === 0 && stageY === 0);
+  // 轨道高度随时间轴高度伸缩(D24 A6):tbar 36 + 标尺 22 + 边框 2
+  const trackH = $derived(Math.max(88, tlH - 60));
 
   $effect(() => {
     if (videoEl) videoEl.playbackRate = SPEEDS[speedIdx];
@@ -197,6 +228,7 @@
       '<line x1="21" x2="14" y1="4" y2="4"/><line x1="10" x2="3" y1="4" y2="4"/><line x1="21" x2="12" y1="12" y2="12"/><line x1="8" x2="3" y1="12" y2="12"/><line x1="21" x2="16" y1="20" y2="20"/><line x1="12" x2="3" y1="20" y2="20"/><line x1="14" x2="14" y1="2" y2="6"/><line x1="8" x2="8" y1="10" y2="14"/><line x1="16" x2="16" y1="18" y2="22"/>',
     flag: '<path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"/><line x1="4" x2="4" y1="22" y2="15"/>',
     "chevron-left": '<path d="m15 18-6-6 6-6"/>',
+    "chevron-right": '<path d="m9 18 6-6-6-6"/>',
     "skip-back":
       '<polygon points="19 20 9 12 19 4 19 20"/><line x1="5" x2="5" y1="19" y2="5"/>',
     "skip-fwd":
@@ -468,6 +500,7 @@
       curTime = 0;
       playing = false;
       pxPerSec = Math.max(0.25, Math.min(600, 900 / Math.max(pm.duration, 0.1)));
+      stageFit();
       pickerOpen = true;
       view = "picker";
       appendLog(`进入精选:${m.filename}(已有旗标 ${flags.length})`);
@@ -726,6 +759,114 @@
     hoverT = null;
   }
 
+  // —— 预览舞台(D24,Concat monitor 模式):fit 默认;Ctrl+滚轮锚点缩放;拖拽平移;双击回 fit ——
+  function stageFit() {
+    stageScale = 1;
+    stageX = 0;
+    stageY = 0;
+  }
+
+  function onStageWheel(e: WheelEvent) {
+    if (!stageEl) return;
+    e.preventDefault();
+    if (e.ctrlKey || e.metaKey) {
+      const rect = stageEl.getBoundingClientRect();
+      const mx = e.clientX - rect.left;
+      const my = e.clientY - rect.top;
+      const before = stageScale;
+      const after = Math.min(
+        4,
+        Math.max(0.25, before * Math.pow(1.0025, -e.deltaY)),
+      );
+      if (after === before) return;
+      stageX = mx - ((mx - stageX) * after) / before;
+      stageY = my - ((my - stageY) * after) / before;
+      stageScale = after;
+    } else {
+      stageX += e.deltaX;
+      stageY += e.deltaY;
+    }
+  }
+
+  function onStageDown(e: MouseEvent) {
+    if (e.button !== 0) return;
+    const sx = e.clientX;
+    const sy = e.clientY;
+    const ox = stageX;
+    const oy = stageY;
+    let moved = false;
+    const move = (ev: MouseEvent) => {
+      const dx = ev.clientX - sx;
+      const dy = ev.clientY - sy;
+      if (Math.abs(dx) + Math.abs(dy) > 2) moved = true;
+      if (moved) {
+        stageX = ox + dx;
+        stageY = oy + dy;
+      }
+    };
+    const up = () => {
+      window.removeEventListener("mousemove", move);
+      window.removeEventListener("mouseup", up);
+    };
+    window.addEventListener("mousemove", move);
+    window.addEventListener("mouseup", up);
+  }
+
+  // —— 分隔条(D24,Concat splitter):悬停显线、全长度、拖拽记忆 ——
+  function startVSplit(e: MouseEvent) {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startW = flistW;
+    const move = (ev: MouseEvent) => {
+      flistW = Math.min(420, Math.max(220, startW - (ev.clientX - startX)));
+    };
+    const up = () => {
+      saveLayout();
+      window.removeEventListener("mousemove", move);
+      window.removeEventListener("mouseup", up);
+    };
+    window.addEventListener("mousemove", move);
+    window.addEventListener("mouseup", up);
+  }
+
+  function startHSplit(e: MouseEvent) {
+    e.preventDefault();
+    const startY = e.clientY;
+    const startH = tlH;
+    const move = (ev: MouseEvent) => {
+      tlH = Math.min(380, Math.max(150, startH - (ev.clientY - startY)));
+    };
+    const up = () => {
+      saveLayout();
+      window.removeEventListener("mousemove", move);
+      window.removeEventListener("mouseup", up);
+    };
+    window.addEventListener("mousemove", move);
+    window.addEventListener("mouseup", up);
+  }
+
+  // 播放头倒三角可拖(Concat):按住横向拖 = seek
+  function onPlayheadDown(e: MouseEvent) {
+    e.preventDefault();
+    e.stopPropagation();
+    const move = (ev: MouseEvent) => {
+      if (!scrollEl || !pm) return;
+      const rect = scrollEl.getBoundingClientRect();
+      seekTo((ev.clientX - rect.left + scrollEl.scrollLeft) / pxPerSec);
+    };
+    const up = () => {
+      window.removeEventListener("mousemove", move);
+      window.removeEventListener("mouseup", up);
+    };
+    window.addEventListener("mousemove", move);
+    window.addEventListener("mouseup", up);
+  }
+
+  function stepFrame(d: number) {
+    videoEl?.pause();
+    seekTo(curTime + d / (pm?.fps || 24));
+  }
+
   // 刻度尺 = 擦洗条(Concat):按下即 seek,拖动跟随
   function onRulerDown(e: MouseEvent) {
     if (!pm) return;
@@ -801,7 +942,7 @@
     {
       id: "frame-prev", label: "上一帧", keys: ["J"],
       test: (e) => (e.key === "j" || e.key === "J") && plain(e),
-      run: () => { videoEl?.pause(); seekTo(curTime - 1 / (pm?.fps || 24)); },
+      run: () => stepFrame(-1),
     },
     {
       id: "pause", label: "暂停", keys: ["K"],
@@ -811,7 +952,7 @@
     {
       id: "frame-next", label: "下一帧", keys: ["L"],
       test: (e) => (e.key === "l" || e.key === "L") && plain(e),
-      run: () => { videoEl?.pause(); seekTo(curTime + 1 / (pm?.fps || 24)); },
+      run: () => stepFrame(1),
     },
     {
       id: "flag", label: "落旗", keys: ["M"], hint: true,
@@ -1331,18 +1472,83 @@
             </button>
           </header>
           <div class="pmain">
-            <div class="videobox">
-              <video
-                bind:this={videoEl}
-                src={convertFileSrc(pm.lrfPath ?? pm.path)}
-                onplay={() => (playing = true)}
-                onpause={() => (playing = false)}
-              ></video>
-              <div class="vtime mono">
-                {curTime.toFixed(3)} / {pm.duration.toFixed(3)}s
+            <div class="vstack">
+              <div
+                class="videobox"
+                bind:this={stageEl}
+                onwheel={onStageWheel}
+                onmousedown={onStageDown}
+                ondblclick={stageFit}
+              >
+                <div
+                  class="stage-inner"
+                  style={`transform:translate(${stageX}px,${stageY}px) scale(${stageScale})`}
+                >
+                  <video
+                    bind:this={videoEl}
+                    src={convertFileSrc(pm.lrfPath ?? pm.path)}
+                    onplay={() => (playing = true)}
+                    onpause={() => (playing = false)}
+                  ></video>
+                </div>
+                {#if !stageFitted}
+                  <button
+                    class="btn ghost sm stage-fit"
+                    onmousedown={(e) => e.stopPropagation()}
+                    onclick={stageFit}
+                  >
+                    Fit
+                  </button>
+                {/if}
+              </div>
+              <div class="transport">
+                <span
+                  class="ttime mono"
+                  onmousedown={startTimeDrag}
+                  title="拖动擦洗时间"
+                >
+                  {curTime.toFixed(3)} / {pm.duration.toFixed(3)}s
+                </span>
+                <span class="grow"></span>
+                <button
+                  class="btn ghost icon-sm"
+                  onclick={() => stepFrame(-1)}
+                  title={scTitle("frame-prev")}
+                >
+                  <span class="bi">{@html iconSvg("chevron-left")}</span>
+                </button>
+                <button
+                  class="btn ghost icon-sm"
+                  onclick={togglePlay}
+                  title={scTitle("play")}
+                >
+                  <span class="bi">
+                    {@html iconSvg(playing ? "pause" : "play")}
+                  </span>
+                </button>
+                <button
+                  class="btn ghost icon-sm"
+                  onclick={() => stepFrame(1)}
+                  title={scTitle("frame-next")}
+                >
+                  <span class="bi">{@html iconSvg("chevron-right")}</span>
+                </button>
+                <span class="grow"></span>
+                <div class="seg seg-sm" role="group" aria-label="播放速度">
+                  {#each SPEEDS as s, i (s)}
+                    <button
+                      class="seg-item"
+                      class:on={speedIdx === i}
+                      onclick={() => (speedIdx = i)}
+                    >
+                      {s}×
+                    </button>
+                  {/each}
+                </div>
               </div>
             </div>
-            <aside class="flist">
+            <div class="vsplit" onmousedown={startVSplit}></div>
+            <aside class="flist" style={`width:${flistW}px`}>
               <div class="flist-head">旗标 · {flags.length}</div>
               <div class="flist-scroll">
                 {#if flags.length === 0}
@@ -1399,33 +1605,9 @@
               </div>
             </aside>
           </div>
-          <div class="tlzone">
+          <div class="hsplit" onmousedown={startHSplit}></div>
+          <div class="tlzone" style={`height:${tlH}px`}>
             <div class="tbar">
-              <button
-                class="btn ghost icon-sm"
-                onclick={togglePlay}
-                title={scTitle("play")}
-              >
-                <span class="bi">{@html iconSvg(playing ? "pause" : "play")}</span>
-              </button>
-              <span
-                class="ttime mono"
-                onmousedown={startTimeDrag}
-                title="拖动擦洗时间"
-              >
-                {curTime.toFixed(3)} / {pm.duration.toFixed(3)}s
-              </span>
-              <div class="seg seg-sm" role="group" aria-label="播放速度">
-                {#each SPEEDS as s, i (s)}
-                  <button
-                    class="seg-item"
-                    class:on={speedIdx === i}
-                    onclick={() => (speedIdx = i)}
-                  >
-                    {s}×
-                  </button>
-                {/each}
-              </div>
               <span class="hints">
                 {#each SC.filter((s) => s.hint) as s (s.id)}
                   <span class="hint-item">
@@ -1457,7 +1639,7 @@
                 <div
                   class="track"
                   bind:this={trackEl}
-                  style={`width:${pm.duration * pxPerSec}px`}
+                  style={`width:${pm.duration * pxPerSec}px;height:${trackH}px`}
                   onclick={onTrackClick}
                 >
                   <div class="strip">
@@ -1491,7 +1673,13 @@
                     </div>
                   {/each}
                 </div>
-                <div class="playhead" style={`left:${curTime * pxPerSec}px`}></div>
+                <div
+                  class="playhead"
+                  style={`left:${curTime * pxPerSec}px`}
+                  onmousedown={onPlayheadDown}
+                >
+                  <div class="ph-cap"></div>
+                </div>
                 {#if hoverT != null && !scrubbing}
                   <div class="hovline" style={`left:${hoverT * pxPerSec}px`}>
                     <span class="hovchip mono">{hoverT.toFixed(3)}</span>
@@ -2362,14 +2550,41 @@
     min-height: 0;
   }
 
+  .vstack {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+  }
+
   .videobox {
     flex: 1;
     min-width: 0;
+    min-height: 0;
     position: relative;
+    background: #000;
+    overflow: hidden;
+    cursor: grab;
+  }
+
+  .videobox:active {
+    cursor: grabbing;
+  }
+
+  .stage-inner {
+    width: 100%;
+    height: 100%;
     display: flex;
     align-items: center;
     justify-content: center;
-    background: #000;
+    transform-origin: 0 0;
+  }
+
+  .stage-fit {
+    position: absolute;
+    top: 10px;
+    right: 10px;
+    z-index: 4;
   }
 
   .videobox video {
@@ -2378,16 +2593,67 @@
     max-height: 100%;
   }
 
-  .vtime {
+  /* 预览框下方的走带条(Concat transport 三段式) */
+  .transport {
+    flex: none;
+    height: 40px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 0 10px;
+    border-top: 1px solid var(--border);
+    background: var(--card);
+  }
+
+  /* 分隔条(Concat splitter):悬停显线、全长度、命中区外扩 */
+  .vsplit {
+    width: 8px;
+    flex: none;
+    position: relative;
+    cursor: ew-resize;
+  }
+
+  .vsplit::after {
+    content: "";
     position: absolute;
-    right: 10px;
+    left: 3px;
+    top: 8px;
     bottom: 8px;
-    background: rgba(0, 0, 0, 0.65);
-    color: rgba(255, 255, 255, 0.85);
-    border-radius: var(--radius-sm);
-    padding: 2px 8px;
-    font-size: 12px;
-    pointer-events: none;
+    width: 2px;
+    border-radius: 1px;
+    background: var(--primary);
+    opacity: 0;
+    transition: opacity 0.1s;
+  }
+
+  .vsplit:hover::after,
+  .vsplit:active::after {
+    opacity: 1;
+  }
+
+  .hsplit {
+    height: 8px;
+    flex: none;
+    position: relative;
+    cursor: ns-resize;
+  }
+
+  .hsplit::after {
+    content: "";
+    position: absolute;
+    top: 3px;
+    left: 8px;
+    right: 8px;
+    height: 2px;
+    border-radius: 1px;
+    background: var(--primary);
+    opacity: 0;
+    transition: opacity 0.1s;
+  }
+
+  .hsplit:hover::after,
+  .hsplit:active::after {
+    opacity: 1;
   }
 
   .flist {
@@ -2481,8 +2747,11 @@
 
   .tlzone {
     flex: none;
+    display: flex;
+    flex-direction: column;
     border-top: 1px solid var(--border);
     background: var(--card);
+    overflow: hidden;
   }
 
   .tbar {
@@ -2571,7 +2840,6 @@
 
   .track {
     position: relative;
-    height: 88px;
     user-select: none;
     cursor: copy;
   }
@@ -2640,9 +2908,22 @@
     position: absolute;
     top: 0;
     bottom: 0;
-    width: 2px;
+    width: 1px;
     background: var(--primary);
     pointer-events: none;
+    z-index: 5;
+  }
+
+  .ph-cap {
+    position: absolute;
+    top: 0;
+    left: -5px;
+    width: 11px;
+    height: 9px;
+    background: var(--primary);
+    clip-path: polygon(0 0, 100% 0, 50% 100%);
+    pointer-events: auto;
+    cursor: ew-resize;
   }
 
   /* ===== 画廊(Screen C)===== */

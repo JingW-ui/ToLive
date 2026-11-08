@@ -211,3 +211,15 @@ v2 包(单文件 GCamera,无填充 offset)在 vivo S15 相册仍 9/9 全静态�
 7. **键盘焦点环**:全局 `:focus-visible` 白色 outline(输入框除外,以边框反馈)。
 
 验证:svelte-check 0 error / vite build;release 按 D16 规程 clean 后重链。
+
+## D24 · 预览舞台化 + 布局可调(Concat monitor/splitter 移植,2026-11-08)
+
+按用户确认的推荐方案(探讨稿 A1~A6)重构精选页预览框与时间轴:
+
+- **预览舞台化**(Concat stage 模型):视频默认 fit 居中;Ctrl/⌘+滚轮以指针为锚缩放(0.25×~4×,pow 1.0025 正比);黑区拖拽平移;离开 fit 态后右上角浮出「Fit」,双击黑区也可复位;换片自动回 fit。
+- **transport 归位**:预览框下方新增 40px 走带条——左时间码(拖擦洗)、中 上一帧/播放/下一帧、右 速度分段;时间轴走带条只留键帽提示 + 缩放组,变纯工具条。
+- **双分隔条**(Concat splitter:悬停显 2px 线、全长度、命中区外扩):预览│旗标列表(220~420px)与 主区│时间轴(150~380px)可拖,localStorage `tolive.picker.layout` 持久化,时间轴默认 180px。
+- **播放头 Concat 化**:2px 线改 1px + 顶部 11×9 倒三角手柄(z 置顶,可拖拽 seek)。
+- **轨道高度自适应**:track = tlH − 60(88~320px),胶片条 cover 填充,不再写死 88。
+- **测试装置**:`app/src/mock.ts` + `?mock` 入口注入假 `__TAURI_INTERNALS__`(含 convertFileSrc——v2 会委托它,漏了会在渲染期炸),无素材即可全交互验证时间轴/transport/分隔条/播放头/换片;构建目标 es2021 不支持顶层 await,main.ts 改 then 链保证 mock 先于挂载。
+- 验证:mock 页实测 拖分隔条(持久化 ✓)、Ctrl+滚轮出 Fit ✓、播放头拖拽 seek ✓、轨道落旗 ✓、上下条换片 ✓、45min 片 0.3px/s 一屏总览 ✓;svelte-check 0 error / vite build / release clean 重链。
