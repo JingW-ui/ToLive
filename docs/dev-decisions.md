@@ -162,3 +162,15 @@ v2 包(单文件 GCamera,无填充 offset)在 vivo S15 相册仍 9/9 全静态�
 - **设置**:新增「跳黑帧 / 寻最清晰帧」开关(出厂默认开,PRD §6.4);关闭时快速导出零探针开销。
 - **遗留**:画廊封面为胶片帧近似(导出时才抽真封面);体积估算待码率入库;苹果档(HEIC+iPhone 实机)为 M5 专项。
 - tolive-mp 正式依赖 tolive-core(探针 trait 实现);svelte-check 纳入验证链(0 error)。
+
+## D20 · UI 语言切换 OpenCut 风格(2026-11-08)
+
+用户以 OpenCut(开源视频编辑器)为参照优化界面;研究其桌面端源码(GPUI:`apps/desktop` shell/theme/button)与 web 端 token(shadcn neutral 暗色)后整体重构 `app/`。
+
+- **设计 token 化**(app.css):全量替换硬编码 rgba——`--bg #0a0a0a` / `--card #171717`(侧栏、面板、动作条)/ `--primary #e5e5e5` / `--secondary #262626`(徽章/交互色)/ `--muted-fg #a3a3a3` / 边框白 10% / 圆角 10px(sm 6 / md 8),与 OpenCut `theme.rs`/`styles.css` 暗色值一一对应(仍是纯灰,守黑灰白约束)。
+- **按钮系统**:`.btn` 变体(primary/outline/ghost)+ 尺寸(sm 24 / md 28 / lg 32 / icon),hover 降透明度(0.8/0.7),disabled 0.5——对齐 OpenCut `button.rs`。全站按钮统一收编。
+- **布局**:侧栏 184px(图标+文字项,active=accent 底,去 inset 高亮条);每页「工具条页头(44px,小标题+右对齐动作)+ 内容区」扁平面板结构;底部动作条归入快速/画廊页自身。emoji 导航图标 → 内联 lucide 描边 SVG(脚本内 ICONS 表,{@html} 渲染);旗标 🚩 → flag 图标。
+- **精选编辑器改三段式**(OpenCut shell 结构):页头(返回/撤销重做/寻清晰/导出)→ 主区(视频自适应居中 + 右侧 280px 旗标检查器面板)→ 底部时间线区(走带条:播放/暂停、时间码、快捷键提示、缩放百分比;胶片轨道)。旗标行新增「寻清晰」单行按钮。
+- **交互补全**:素材卡片右键菜单(进入精选/打开所在文件夹,Esc 捕获阶段拦截避免连带退出精选);空状态统一居中图标卡(替代散排文字);快速页无源目录时直接给「选择源目录」按钮。
+- **实现细节**:两张重复的素材卡片模板收敛为 Svelte 5 snippet `mediaCard`;模板+样式整段重写(脚本逻辑零改动,仅加 ctx 菜单与图标表);svelte-check 0 error(16 条 a11y 警告,与重构前同源),浏览器冒烟验证(快速/设置/精选空状态)通过。
+- release 构建遇 LNK1104:旧实例未退占住 exe——taskkill 后重链即过(与 D15 rustc 崩溃无关)。

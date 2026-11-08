@@ -1,9 +1,31 @@
+/* ============================================================
+   ToLive 设计 token —— 取自 OpenCut(shadcn neutral 暗色)。
+   纯单色:全部 chroma=0,满足"黑灰白无其他色"。
+   ============================================================ */
 :root {
   color-scheme: dark;
+
+  --bg: #0a0a0a;            /* oklch(0.145 0 0) */
+  --fg: #fafafa;            /* oklch(0.985 0 0) */
+  --card: #171717;          /* oklch(0.205 0 0) 面板/侧栏/弹层 */
+  --popover: #171717;
+  --primary: #e5e5e5;       /* oklch(0.922 0 0) 主按钮 */
+  --primary-fg: #171717;
+  --secondary: #262626;     /* oklch(0.269 0 0) 次级/徽章/交互色 */
+  --muted: #262626;
+  --muted-fg: #a3a3a3;      /* oklch(0.708 0 0) */
+  --accent: #262626;
+  --border: rgba(255, 255, 255, 0.1);
+  --input: rgba(255, 255, 255, 0.15);
+  --ring: #737373;          /* oklch(0.556 0 0) */
+
+  --radius: 10px;           /* OpenCut: 0.625rem */
+  --radius-sm: 6px;         /* radius * 0.6 */
+  --radius-md: 8px;         /* radius * 0.8 */
+
   font-family: "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
   font-size: 14px;
-  color: rgba(255, 255, 255, 0.92);
-  background: #000;
+  color: var(--fg);
 }
 
 * {
@@ -13,74 +35,139 @@
 body {
   margin: 0;
   min-height: 100vh;
-  background: #0a0a0c;
+  background: var(--bg);
 }
 
+::selection {
+  background: rgba(255, 255, 255, 0.22);
+}
+
+/* —— 按钮系统(OpenCut button.rs 变体 × 尺寸)—— */
 button {
   font: inherit;
-  color: rgba(255, 255, 255, 0.9);
-  background: transparent;
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  border-radius: 6px;
-  padding: 7px 14px;
+  color: inherit;
+  background: none;
+  border: none;
+  padding: 0;
   cursor: pointer;
+}
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--fg);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  user-select: none;
   transition:
-    background 0.15s,
-    border-color 0.15s;
+    background 0.12s,
+    border-color 0.12s,
+    color 0.12s,
+    opacity 0.12s;
 }
 
-button:hover:not(:disabled) {
-  background: rgba(255, 255, 255, 0.07);
-  border-color: rgba(255, 255, 255, 0.32);
-}
-
-button:disabled {
-  opacity: 0.35;
+.btn:disabled {
+  opacity: 0.5;
   cursor: not-allowed;
 }
 
-button.primary {
-  background: #f2f2f2;
-  border-color: #f2f2f2;
-  color: #000;
-  font-weight: 600;
+.btn.sm {
+  height: 24px;
+  padding: 0 8px;
+  border-radius: var(--radius-sm);
 }
 
-button.primary:hover:not(:disabled) {
-  background: #d9d9d9;
-  border-color: #d9d9d9;
+.btn.lg {
+  height: 32px;
+  padding: 0 16px;
+  font-size: 13px;
 }
 
-input,
+.btn.icon {
+  width: 28px;
+  padding: 0;
+}
+
+.btn.icon-sm {
+  width: 24px;
+  padding: 0;
+  border-radius: var(--radius-sm);
+}
+
+.btn.primary {
+  background: var(--primary);
+  color: var(--primary-fg);
+}
+
+.btn.primary:hover:not(:disabled) {
+  background: rgba(229, 229, 229, 0.8);
+}
+
+.btn.primary:active:not(:disabled) {
+  background: rgba(229, 229, 229, 0.7);
+}
+
+.btn.outline {
+  border-color: var(--border);
+}
+
+.btn.outline:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.08);
+  border-color: rgba(255, 255, 255, 0.24);
+}
+
+.btn.ghost:hover:not(:disabled) {
+  background: var(--muted);
+}
+
+/* —— 输入 —— */
+input:not([type="checkbox"]),
 select {
   font: inherit;
-  background: rgba(255, 255, 255, 0.05);
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  color: #fff;
-  border-radius: 6px;
-  padding: 8px 10px;
+  height: 32px;
+  padding: 0 10px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--input);
+  color: var(--fg);
+  border-radius: var(--radius-sm);
+  outline: none;
 }
 
 input::placeholder {
-  color: rgba(255, 255, 255, 0.3);
+  color: rgba(255, 255, 255, 0.28);
+}
+
+input:not([type="checkbox"]):focus,
+select:focus {
+  border-color: var(--ring);
 }
 
 input[readonly] {
-  color: rgba(255, 255, 255, 0.55);
+  color: var(--muted-fg);
 }
 
-input:focus,
-select:focus {
-  outline: none;
-  border-color: rgba(255, 255, 255, 0.55);
+input[type="checkbox"] {
+  accent-color: var(--primary);
+  width: 14px;
+  height: 14px;
 }
 
 progress {
-  accent-color: #f2f2f2;
+  accent-color: var(--primary);
 }
 
+/* —— 滚动条 —— */
 ::-webkit-scrollbar {
   width: 8px;
+  height: 8px;
 }
 
 ::-webkit-scrollbar-thumb {
@@ -88,6 +175,11 @@ progress {
   border-radius: 4px;
 }
 
-::-webkit-scrollbar-track {
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.24);
+}
+
+::-webkit-scrollbar-track,
+::-webkit-scrollbar-corner {
   background: transparent;
 }

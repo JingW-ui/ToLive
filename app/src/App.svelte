@@ -120,6 +120,77 @@
   let galleryLabel = $state("");
   let galleryBusy = $state(false);
 
+  // —— 右键菜单(素材卡片)——
+  let ctx = $state<{ x: number; y: number; media: MediaCard } | null>(null);
+
+  function openCtx(e: MouseEvent, m: MediaCard) {
+    e.preventDefault();
+    ctx = {
+      x: Math.min(e.clientX, window.innerWidth - 200),
+      y: Math.min(e.clientY, window.innerHeight - 110),
+      media: m,
+    };
+  }
+
+  function closeCtx() {
+    ctx = null;
+  }
+
+  async function ctxOpenFolder() {
+    const p = ctx?.media.path;
+    if (!p) return;
+    const i = Math.max(p.lastIndexOf("\\"), p.lastIndexOf("/"));
+    try {
+      await invoke("open_dir", { dir: i > 0 ? p.slice(0, i) : p });
+    } catch (e) {
+      appendLog(String(e), "err");
+    }
+    closeCtx();
+  }
+
+  const NAVS: { view: View; label: string; icon: string }[] = [
+    { view: "quick", label: "快速模式", icon: "zap" },
+    { view: "picker", label: "人工精选", icon: "crosshair" },
+    { view: "records", label: "导出记录", icon: "history" },
+    { view: "logs", label: "日志", icon: "terminal" },
+    { view: "settings", label: "设置", icon: "sliders" },
+  ];
+
+  // 线性描边图标(lucide 轮廓)
+  const ICONS: Record<string, string> = {
+    zap: '<path d="M4 14a1 1 0 0 1-.78-1.63l9.9-10.2a.5.5 0 0 1 .86.46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5.5 0 0 1-.86-.46l1.92-6.02A1 1 0 0 0 11 14z"/>',
+    crosshair:
+      '<circle cx="12" cy="12" r="10"/><line x1="22" x2="18" y1="12" y2="12"/><line x1="6" x2="2" y1="12" y2="12"/><line x1="12" x2="12" y1="6" y2="2"/><line x1="12" x2="12" y1="22" y2="18"/>',
+    history:
+      '<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/>',
+    terminal:
+      '<polyline points="4 17 10 11 4 5"/><line x1="12" x2="20" y1="19" y2="19"/>',
+    sliders:
+      '<line x1="21" x2="14" y1="4" y2="4"/><line x1="10" x2="3" y1="4" y2="4"/><line x1="21" x2="12" y1="12" y2="12"/><line x1="8" x2="3" y1="12" y2="12"/><line x1="21" x2="16" y1="20" y2="20"/><line x1="12" x2="3" y1="20" y2="20"/><line x1="14" x2="14" y1="2" y2="6"/><line x1="8" x2="8" y1="10" y2="14"/><line x1="16" x2="16" y1="18" y2="22"/>',
+    flag: '<path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"/><line x1="4" x2="4" y1="22" y2="15"/>',
+    "chevron-left": '<path d="m15 18-6-6 6-6"/>',
+    "undo-2":
+      '<path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5v0a5.5 5.5 0 0 1-5.5 5.5H11"/>',
+    "redo-2":
+      '<path d="m15 14 5-5-5-5"/><path d="M20 9H9.5A5.5 5.5 0 0 0 4 14.5v0A5.5 5.5 0 0 0 9.5 20H13"/>',
+    x: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
+    "trash-2":
+      '<path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><line x1="10" x2="10" y1="11" y2="17"/><line x1="14" x2="14" y1="11" y2="17"/>',
+    play: '<polygon points="6 3 20 12 6 21 6 3"/>',
+    pause: '<rect x="14" y="4" width="4" height="16" rx="1"/><rect x="6" y="4" width="4" height="16" rx="1"/>',
+    check: '<path d="M20 6 9 17l-5-5"/>',
+    "folder-open":
+      '<path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2"/>',
+    image:
+      '<rect width="18" height="18" x="3" y="3" rx="2" ry="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/>',
+    "triangle-alert":
+      '<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><path d="M12 9v4"/><path d="M12 17h.01"/>',
+  };
+
+  function iconSvg(name: string): string {
+    return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name] ?? ""}</svg>`;
+  }
+
   let log = $state<LogLine[]>([]);
   let logSeq = 0;
   let logBody = $state<HTMLDivElement | null>(null);
@@ -132,6 +203,24 @@
   function clearLog() {
     log = [];
   }
+
+  // 右键菜单:点任意处关闭;Esc 在捕获阶段拦下,避免同时退出精选
+  $effect(() => {
+    if (!ctx) return;
+    const close = () => (ctx = null);
+    const key = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        ctx = null;
+      }
+    };
+    window.addEventListener("click", close);
+    window.addEventListener("keydown", key, true);
+    return () => {
+      window.removeEventListener("click", close);
+      window.removeEventListener("keydown", key, true);
+    };
+  });
 
   // 日志页打开且有新行时,滚到最新
   $effect(() => {
@@ -720,33 +809,35 @@
 </script>
 
 <div class="shell">
+  {#snippet mediaCard(m: MediaCard)}
+    <div class="filmcard" oncontextmenu={(e) => openCtx(e, m)}>
+      <div class="strip">
+        {#each m.thumbs as t (t)}
+          <img src={convertFileSrc(t)} loading="lazy" alt="" draggable="false" />
+        {/each}
+      </div>
+      <div class="meta">
+        <span class="fname" title={m.path}>{m.filename}</span>
+        {#if flagCounts[m.path]}<span class="badge flag">⚑{flagCounts[m.path]}</span>{/if}
+        <span class="badge">{m.duration.toFixed(1)}s</span>
+        {#if m.lrf}<span class="badge dim">LRF</span>{/if}
+        <button class="btn sm ghost" onclick={() => openPicker(m)}>精选</button>
+      </div>
+    </div>
+  {/snippet}
+
   <aside>
     <nav>
-      <button class="nav-item" class:active={view === "quick"} onclick={() => (view = "quick")}>
-        <span class="ico">⚡</span> 快速模式
-      </button>
-      <button class="nav-item" class:active={view === "picker"} onclick={() => (view = "picker")}>
-        <span class="ico">🎯</span> 人工精选
-      </button>
-      <button
-        class="nav-item"
-        class:active={view === "records"}
-        onclick={() => (view = "records")}
-      >
-        <span class="ico">🗂</span> 导出记录
-      </button>
-      <button class="nav-item" class:active={view === "logs"} onclick={() => (view = "logs")}>
-        <span class="ico">📜</span> 日志
-      </button>
-      <button
-        class="nav-item"
-        class:active={view === "settings"}
-        onclick={() => (view = "settings")}
-      >
-        <span class="ico">⚙</span> 设置
-      </button>
+      {#each NAVS as n (n.view)}
+        <button
+          class="nav-item"
+          class:active={view === n.view}
+          onclick={() => (view = n.view)}
+        >
+          <span class="ico">{@html iconSvg(n.icon)}</span>{n.label}
+        </button>
+      {/each}
     </nav>
-
     <div class="foot">
       <div class="ver">v0.1.0</div>
       <div class="sub">vivo 同名配对 · D13</div>
@@ -754,319 +845,420 @@
   </aside>
 
   <main>
-    <div class="scroll">
-      {#if view === "quick"}
-        <div class="page-head">
+    {#if view === "quick"}
+      <div class="page">
+        <header class="bar">
           <h1>快速模式</h1>
-        </div>
-
-        <div class="row dir">
-          <label>源目录</label>
-          <input
-            readonly
-            placeholder="选择含 DJI 视频的文件夹"
-            value={settings?.srcDir ?? ""}
-          />
-          <button onclick={() => pickDir("src")}>选择…</button>
-        </div>
-        {#if scanning}
-          <progress max={scanProgress.total || 1} value={scanProgress.done}></progress>
-          <div class="hint mono">{scanProgress.filename}</div>
-        {/if}
-        {#if settings && settings.srcDir && !settings.exportDir}
-          <div class="hint">⚠ 尚未设置导出目录——在「设置」中选择一次即可</div>
-        {/if}
-
+          <span class="grow"></span>
+          {#if flaggedSum > 0}
+            <button class="btn ghost" onclick={exportAllFlags}>
+              <span class="bi">{@html iconSvg("flag")}</span>批量导出旗标 · {flaggedSum}
+            </button>
+          {/if}
+        </header>
+        <div class="page-body">
+          <div class="dirrow">
+            <span class="dirlab">源目录</span>
+            <input
+              readonly
+              placeholder="选择含 DJI 视频的文件夹"
+              value={settings?.srcDir ?? ""}
+            />
+            <button class="btn outline" onclick={() => pickDir("src")}>选择…</button>
+          </div>
+          {#if scanning}
+            <div class="scanrow">
+              <progress max={scanProgress.total || 1} value={scanProgress.done}></progress>
+              <span class="mono scann">{scanProgress.filename}</span>
+            </div>
+          {/if}
+          {#if settings && settings.srcDir && !settings.exportDir}
+            <div class="notice">
+              <span class="bi">{@html iconSvg("triangle-alert")}</span>尚未设置导出目录——在「设置」中选择一次即可
+            </div>
+          {/if}
           {#if cards.length > 0}
-            <div class="libhead">
-              <h2 class="sect">素材库({cards.length})</h2>
+            <div class="secthead">
+              <span class="sectt">素材库</span>
+              <span class="badge">{cards.length}</span>
               <span class="grow"></span>
               {#if flaggedSum > 0}
-                <span class="hint">⚑ {flaggedSum} 个旗标 · 跨 {flaggedMediaCount} 视频</span>
-                <button onclick={exportAllFlags}>批量导出旗标</button>
+                <span class="hint">⚑ {flaggedSum} 个旗标 · 跨 {flaggedMediaCount} 个视频</span>
               {/if}
             </div>
             <div class="grid">
-              {#each cards as m (m.path)}
-                <div class="filmcard">
-                  <div class="strip">
-                    {#each m.thumbs as t (t)}
-                      <img src={convertFileSrc(t)} loading="lazy" alt="" draggable="false" />
-                    {/each}
-                  </div>
-                  <div class="meta">
-                    <span class="fname" title={m.path}>{m.filename}</span>
-                    {#if flagCounts[m.path]}
-                      <span class="badge">⚑{flagCounts[m.path]}</span>
-                    {/if}
-                    <span class="badge">{m.duration.toFixed(1)}s</span>
-                    {#if m.lrf}<span class="badge dim">LRF</span>{/if}
-                    <button class="mini" onclick={() => openPicker(m)}>精选</button>
-                  </div>
-                </div>
-              {/each}
+              {#each cards as m (m.path)}{@render mediaCard(m)}{/each}
+            </div>
+          {:else if !scanning && settings?.srcDir}
+            <div class="placeholder">
+              <span class="ph-ico">{@html iconSvg("folder-open")}</span>
+              <h2>素材库为空</h2>
+              <p>目录里没有发现 DJI 视频——确认路径与文件后重新选择。</p>
+            </div>
+          {:else if !settings?.srcDir}
+            <div class="placeholder">
+              <span class="ph-ico">{@html iconSvg("folder-open")}</span>
+              <h2>先选择源目录</h2>
+              <p>指向 DJI 素材所在文件夹(如 D:\DCIM\DJI_001),选好自动整理素材库。</p>
+              <button class="btn outline" onclick={() => pickDir("src")}>选择源目录</button>
             </div>
           {/if}
-
-        {#if errMsg}
-          <div class="card error">⚠ {errMsg}</div>
-        {/if}
-
-        {#if report}
-          <section class="card">
-            <h2>
-              {#if report.failed.length === 0}
-                <span class="strong">✓</span> {report.ok} 张导出成功{:else}
-                <span class="dim">⚠</span> {report.ok} 张成功 · {report.failed.length} 张失败{/if}
-            </h2>
-            {#if report.failed.length > 0}
-              <ul class="samples">
-                {#each report.failed as f (f)}
-                  <li class="bad">{f}</li>
-                {/each}
-              </ul>
-            {/if}
-            <div class="row">
-              <button class="primary" onclick={openOutput}>打开导出目录</button>
+          {#if errMsg}
+            <div class="notice">
+              <span class="bi">{@html iconSvg("triangle-alert")}</span>{errMsg}
             </div>
-          </section>
-        {/if}
-      {:else if view === "picker"}
-        {#if pickerOpen && pm}
-          <div class="page-head pickhead">
-            <button onclick={closePicker}>← 返回</button>
+          {/if}
+          {#if report}
+            <section class="panel">
+              <header class="panel-head">
+                {#if report.failed.length === 0}
+                  导出完成 · {report.ok} 张
+                {:else}
+                  导出完成 · {report.ok} 张成功 · {report.failed.length} 张失败
+                {/if}
+              </header>
+              <div class="panel-body">
+                {#if report.failed.length > 0}
+                  <ul class="samples">
+                    {#each report.failed as f (f)}
+                      <li>{f}</li>
+                    {/each}
+                  </ul>
+                {/if}
+                <div class="row">
+                  <button class="btn outline" onclick={openOutput}>
+                    <span class="bi">{@html iconSvg("folder-open")}</span>打开导出目录
+                  </button>
+                </div>
+              </div>
+            </section>
+          {/if}
+        </div>
+        <footer class="actionbar">
+          <span class="status">{statusText}</span>
+          <span class="grow"></span>
+          <button
+            class="btn primary lg"
+            onclick={doExport}
+            disabled={scanning || exporting || !settings?.srcDir || !settings?.exportDir}
+          >
+            {exporting ? `导出中 ${pct}%` : "开始导出"}
+          </button>
+        </footer>
+      </div>
+    {:else if view === "picker"}
+      {#if pickerOpen && pm}
+        <div class="picker">
+          <header class="bar">
+            <button class="btn ghost icon" onclick={closePicker} title="返回(Esc)">
+              <span class="bi">{@html iconSvg("chevron-left")}</span>
+            </button>
             <h1 class="phtitle">{pm.filename}</h1>
             <span class="badge">{pm.duration.toFixed(1)}s</span>
-            <span class="badge dim">{pm.fps.toFixed(2)}fps</span>
+            <span class="badge dim mono">{pm.fps.toFixed(2)}fps</span>
             {#if pm.lrfPath}<span class="badge dim">LRF 预览</span>{/if}
             <span class="grow"></span>
-            <button onclick={undoPicker} disabled={!undoStack.length}>撤销</button>
-            <button onclick={redoPicker} disabled={!redoStack.length}>重做</button>
-            <button onclick={() => selId && doSharpest(selId)} disabled={!selId}>⚡ 寻清晰</button>
-            <button class="primary" onclick={openCurrentGallery}>
+            <button
+              class="btn ghost icon"
+              onclick={undoPicker}
+              disabled={!undoStack.length}
+              title="撤销(Ctrl+Z)"
+            >
+              <span class="bi">{@html iconSvg("undo-2")}</span>
+            </button>
+            <button
+              class="btn ghost icon"
+              onclick={redoPicker}
+              disabled={!redoStack.length}
+              title="重做(Ctrl+Y)"
+            >
+              <span class="bi">{@html iconSvg("redo-2")}</span>
+            </button>
+            <button
+              class="btn outline"
+              onclick={() => selId && doSharpest(selId)}
+              disabled={!selId}
+            >
+              <span class="bi">{@html iconSvg("zap")}</span>寻清晰帧
+            </button>
+            <button class="btn primary" onclick={openCurrentGallery}>
               导出本片旗标({flags.filter((f) => !f.marked_junk).length})
             </button>
-          </div>
-
-          <div class="videobox">
-            <video
-              bind:this={videoEl}
-              src={convertFileSrc(pm.lrfPath ?? pm.path)}
-              onplay={() => (playing = true)}
-              onpause={() => (playing = false)}
-            ></video>
-            <div class="vtime mono">
-              {curTime.toFixed(3)} / {pm.duration.toFixed(3)}s
-            </div>
-          </div>
-
-          <div class="hint tlhint">
-            点击轨道落旗(M)· 拖旗挪位 · 滚轮缩放 · Space 播放 · J/K/L 逐帧 · Delete 删旗 ·
-            Shift+←/→ ±0.1s(Alt ±0.5s)· Ctrl+Z 撤销 · Esc 返回
-          </div>
-          <div class="tl-wrap">
-            <div
-              class="track"
-              bind:this={trackEl}
-              style={`width:${pm.duration * pxPerSec}px`}
-              onclick={onTrackClick}
-              onwheel={onWheel}
-            >
-              <div class="strip">
-                {#each pm.thumbs as t, i (i)}
-                  <img
-                    src={convertFileSrc(t)}
-                    style={`width:${(pm.duration / pm.thumbs.length) * pxPerSec}px`}
-                    alt=""
-                    draggable="false"
-                  />
-                {/each}
+          </header>
+          <div class="pmain">
+            <div class="videobox">
+              <video
+                bind:this={videoEl}
+                src={convertFileSrc(pm.lrfPath ?? pm.path)}
+                onplay={() => (playing = true)}
+                onpause={() => (playing = false)}
+              ></video>
+              <div class="vtime mono">
+                {curTime.toFixed(3)} / {pm.duration.toFixed(3)}s
               </div>
-              {#each flags as f (f.id)}
-                <div
-                  class="twin {selId === f.id ? 'sel' : ''}"
-                  class:junk={f.marked_junk}
-                  style={`left:${f.start_t * pxPerSec}px;width:${Math.max((f.end_t - f.start_t) * pxPerSec, 2)}px`}
-                ></div>
-              {/each}
-              {#each flags as f (f.id)}
-                <div
-                  class="flagmark {selId === f.id ? 'sel' : ''}"
-                  class:junk={f.marked_junk}
-                  style={`left:${f.center_t * pxPerSec}px`}
-                  onmousedown={(e) => startDrag(e, f.id)}
-                  onclick={(e) => {
-                    e.stopPropagation();
-                    selId = f.id;
-                    seekTo(f.center_t);
-                  }}
-                  title={f.center_t.toFixed(3)}
-                >
-                  🚩
+            </div>
+            <aside class="flist">
+              <div class="flist-head">旗标 · {flags.length}</div>
+              <div class="flist-scroll">
+                {#if flags.length === 0}
+                  <div class="fempty">点击时间轴或按 M 在当前时刻落旗;导出时标废自动跳过。</div>
+                {:else}
+                  {#each flags as f, i (f.id)}
+                    <div
+                      class="frow"
+                      class:sel={selId === f.id}
+                      class:junk={f.marked_junk}
+                      onclick={() => {
+                        selId = f.id;
+                        seekTo(f.center_t);
+                      }}
+                    >
+                      <span class="fidx">#{i + 1}</span>
+                      <span class="ftime mono">
+                        T{f.center_t.toFixed(3)}<em>{f.start_t.toFixed(2)}–{f.end_t.toFixed(2)}s</em>
+                      </span>
+                      <span class="fbtns">
+                        <button
+                          class="btn sm ghost icon-sm"
+                          title="寻清晰帧(F)"
+                          onclick={(e) => {
+                            e.stopPropagation();
+                            doSharpest(f.id);
+                          }}
+                        >
+                          <span class="bi">{@html iconSvg("zap")}</span>
+                        </button>
+                        <button
+                          class="btn sm ghost"
+                          onclick={(e) => {
+                            e.stopPropagation();
+                            toggleJunk(f.id);
+                          }}
+                        >
+                          {f.marked_junk ? "取消标废" : "标废"}
+                        </button>
+                        <button
+                          class="btn sm ghost icon-sm"
+                          title="删除(Delete)"
+                          onclick={(e) => {
+                            e.stopPropagation();
+                            delFlag(f.id);
+                          }}
+                        >
+                          <span class="bi">{@html iconSvg("trash-2")}</span>
+                        </button>
+                      </span>
+                    </div>
+                  {/each}
+                {/if}
+              </div>
+            </aside>
+          </div>
+          <div class="tlzone">
+            <div class="tbar">
+              <button class="btn ghost icon-sm" onclick={togglePlay} title="播放/暂停(Space)">
+                <span class="bi">{@html iconSvg(playing ? "pause" : "play")}</span>
+              </button>
+              <span class="ttime mono">
+                {curTime.toFixed(3)} / {pm.duration.toFixed(3)}s
+              </span>
+              <span class="hint">
+                点击轨道落旗(M)· 拖旗挪位 · 滚轮缩放 · J/K/L 逐帧 · Delete 删旗 · Ctrl+Z 撤销 ·
+                Esc 返回
+              </span>
+              <span class="grow"></span>
+              <span class="badge dim mono">缩放 {Math.round((pxPerSec / 60) * 100)}%</span>
+            </div>
+            <div class="tl-wrap">
+              <div
+                class="track"
+                bind:this={trackEl}
+                style={`width:${pm.duration * pxPerSec}px`}
+                onclick={onTrackClick}
+                onwheel={onWheel}
+              >
+                <div class="strip">
+                  {#each pm.thumbs as t, i (i)}
+                    <img
+                      src={convertFileSrc(t)}
+                      style={`width:${(pm.duration / pm.thumbs.length) * pxPerSec}px`}
+                      alt=""
+                      draggable="false"
+                    />
+                  {/each}
                 </div>
-              {/each}
-              <div class="playhead" style={`left:${curTime * pxPerSec}px`}></div>
+                {#each flags as f (f.id)}
+                  <div
+                    class="twin"
+                    class:sel={selId === f.id}
+                    class:junk={f.marked_junk}
+                    style={`left:${f.start_t * pxPerSec}px;width:${Math.max((f.end_t - f.start_t) * pxPerSec, 2)}px`}
+                  ></div>
+                {/each}
+                {#each flags as f (f.id)}
+                  <div
+                    class="flagmark"
+                    class:sel={selId === f.id}
+                    class:junk={f.marked_junk}
+                    style={`left:${f.center_t * pxPerSec}px`}
+                    onmousedown={(e) => startDrag(e, f.id)}
+                    onclick={(e) => {
+                      e.stopPropagation();
+                      selId = f.id;
+                      seekTo(f.center_t);
+                    }}
+                    title={f.center_t.toFixed(3)}
+                  >
+                    <span class="bi">{@html iconSvg("flag")}</span>
+                  </div>
+                {/each}
+                <div class="playhead" style={`left:${curTime * pxPerSec}px`}></div>
+              </div>
             </div>
           </div>
-
-          <div class="flist">
-            {#if flags.length === 0}
-              <div class="hint">还没有旗标——点击时间轴或按 M 在当前时刻落旗;导出时标废自动跳过。</div>
+        </div>
+      {:else}
+        <div class="page">
+          <header class="bar"><h1>人工精选</h1></header>
+          <div class="page-body">
+            {#if cards.length > 0}
+              <div class="hint" style="margin:0 0 12px">
+                与快速模式共用源目录:{settings?.srcDir}——点「精选」进入时间轴打点。
+              </div>
+              <div class="grid">
+                {#each cards as m (m.path)}{@render mediaCard(m)}{/each}
+              </div>
             {:else}
-              {#each flags as f, i (f.id)}
-                <div
-                  class="frow {selId === f.id ? 'sel' : ''}"
-                  class:junk={f.marked_junk}
-                  onclick={() => {
-                    selId = f.id;
-                    seekTo(f.center_t);
-                  }}
-                >
-                  <span class="fidx">#{i + 1}</span>
-                  <span class="mono">
-                    T{f.center_t.toFixed(3)} · {f.start_t.toFixed(2)}–{f.end_t.toFixed(2)}s
-                  </span>
-                  <span class="grow"></span>
-                  <button
-                    class="mini"
-                    onclick={(e) => {
-                      e.stopPropagation();
-                      toggleJunk(f.id);
-                    }}
-                  >
-                    {f.marked_junk ? "取消标废" : "标废"}
-                  </button>
-                  <button
-                    class="mini"
-                    onclick={(e) => {
-                      e.stopPropagation();
-                      delFlag(f.id);
-                    }}
-                  >
-                    删除
-                  </button>
-                </div>
-              {/each}
+              <div class="placeholder">
+                <span class="ph-ico">{@html iconSvg("crosshair")}</span>
+                <h2>先选源目录</h2>
+                <p>与快速模式共用源目录:{settings?.srcDir || "(未选择)"}。选好后这里会出现素材卡片。</p>
+                <button class="btn outline" onclick={() => pickDir("src")}>选择源目录</button>
+              </div>
             {/if}
           </div>
-        {:else}
-          <div class="page-head">
-            <h1>人工精选</h1>
-          </div>
-          {#if cards.length > 0}
-            <div class="hint" style="margin-bottom:12px">
-              与快速模式共用源目录:{settings?.srcDir}——在下方点「精选」进入时间轴打点。
+        </div>
+      {/if}
+    {:else if view === "gallery"}
+      <div class="page">
+        <header class="bar">
+          <button
+            class="btn ghost icon"
+            onclick={() => (view = pickerOpen ? "picker" : "quick")}
+            title="返回"
+          >
+            <span class="bi">{@html iconSvg("chevron-left")}</span>
+          </button>
+          <h1>画廊 · {galleryLabel}</h1>
+          <span class="badge">{selectedCount}/{galleryItems.length} 已选</span>
+          <span class="grow"></span>
+          <button class="btn ghost" onclick={toggleGalleryAll}>全选/反选</button>
+          <button class="btn ghost" onclick={removeGallerySelected} disabled={!selectedCount}>
+            移除所选
+          </button>
+        </header>
+        <div class="page-body">
+          {#if galleryItems.length === 0}
+            <div class="placeholder">
+              <span class="ph-ico">{@html iconSvg("image")}</span>
+              <h2>队列已清空</h2>
+              <p>全部处理完毕——可返回继续打点,或去「导出记录」查看流水。</p>
             </div>
-            <div class="grid">
-              {#each cards as m (m.path)}
-                <div class="filmcard">
-                  <div class="strip">
-                    {#each m.thumbs as t (t)}
-                      <img src={convertFileSrc(t)} loading="lazy" alt="" draggable="false" />
-                    {/each}
+          {:else}
+            <div class="ggrid">
+              {#each galleryItems as g, i (i)}
+                <div class="gcard" class:off={!g.selected}>
+                  <div class="gthumb">
+                    {#if g.thumb}
+                      <img src={convertFileSrc(g.thumb)} alt="" loading="lazy" />
+                    {:else}
+                      <div class="gph mono">{g.filename}</div>
+                    {/if}
+                    <label class="gsel">
+                      <input type="checkbox" bind:checked={g.selected} />
+                    </label>
+                    <button
+                      class="btn sm ghost icon-sm gdel"
+                      title="移除"
+                      onclick={() =>
+                        (galleryItems = galleryItems.filter((_, j) => j !== i))}
+                    >
+                      <span class="bi">{@html iconSvg("x")}</span>
+                    </button>
                   </div>
                   <div class="meta">
-                    <span class="fname" title={m.path}>{m.filename}</span>
-                    {#if flagCounts[m.path]}
-                      <span class="badge">⚑{flagCounts[m.path]}</span>
-                    {/if}
-                    <span class="badge">{m.duration.toFixed(1)}s</span>
-                    <button class="mini" onclick={() => openPicker(m)}>精选</button>
+                    <span class="fname" title={g.src}>{g.filename}</span>
+                    <span class="badge mono">T{g.flag.center_t.toFixed(3)}</span>
                   </div>
                 </div>
               {/each}
             </div>
-          {:else}
-            <div class="placeholder">
-              <div class="ph-icon">🎯</div>
-              <h2>先选源目录</h2>
-              <p>与快速模式共用源目录:{settings?.srcDir || "(未选择)"}。去快速模式或设置里选择后,这里会出现素材卡片。</p>
-            </div>
           {/if}
-        {/if}
-      {:else if view === "gallery"}
-        <div class="page-head galleryhead">
-          <h1>画廊 · {galleryLabel}</h1>
-          <span class="count">{selectedCount}/{galleryItems.length} 已选</span>
-          <span class="grow"></span>
-          <button onclick={toggleGalleryAll}>全选/反选</button>
-          <button onclick={removeGallerySelected} disabled={!selectedCount}>移除所选</button>
-          <button onclick={() => (view = pickerOpen ? "picker" : "quick")}>返回</button>
         </div>
-        {#if galleryItems.length === 0}
-          <div class="placeholder">
-            <div class="ph-icon">🖼</div>
-            <h2>队列已清空</h2>
-            <p>全部处理完毕——可返回继续打点,或去「导出记录」查看流水。</p>
-          </div>
-        {:else}
-          <div class="ggrid">
-            {#each galleryItems as g, i (i)}
-              <div class="gcard" class:off={!g.selected}>
-                <div class="gthumb">
-                  {#if g.thumb}
-                    <img src={convertFileSrc(g.thumb)} alt="" loading="lazy" />
-                  {:else}
-                    <div class="gph mono">{g.filename}</div>
-                  {/if}
-                  <label class="gsel">
-                    <input type="checkbox" bind:checked={g.selected} />
-                  </label>
-                  <button
-                    class="mini gdel"
-                    onclick={() => (galleryItems = galleryItems.filter((_, j) => j !== i))}
-                  >
-                    划掉
-                  </button>
-                </div>
-                <div class="meta">
-                  <span class="fname" title={g.src}>{g.filename}</span>
-                  <span class="badge mono">T{g.flag.center_t.toFixed(3)}</span>
-                </div>
-              </div>
-            {/each}
-          </div>
-        {/if}
-      {:else if view === "records"}
-        <div class="page-head">
+        <footer class="actionbar">
+          <span class="status">
+            {galleryBusy ? "导出中…" : `${selectedCount} 张待导出 · 返回即放弃未导出项`}
+          </span>
+          <span class="grow"></span>
+          <button
+            class="btn primary lg"
+            onclick={confirmGalleryExport}
+            disabled={!selectedCount || galleryBusy}
+          >
+            {galleryBusy ? "导出中…" : `确认导出 ${selectedCount} 张`}
+          </button>
+        </footer>
+      </div>
+    {:else if view === "records"}
+      <div class="page">
+        <header class="bar">
           <h1>导出记录</h1>
-        </div>
-        <section class="card">
+          <span class="badge">{exports.length}</span>
+        </header>
+        <div class="page-body">
           {#if exports.length === 0}
-            <div class="hint">还没有导出记录——去快速模式跑一批。</div>
+            <div class="placeholder">
+              <span class="ph-ico">{@html iconSvg("history")}</span>
+              <h2>还没有导出记录</h2>
+              <p>去快速模式跑一批,或在画廊确认导出,流水会记在这里。</p>
+            </div>
           {:else}
-            <table>
-              <thead>
-                <tr>
-                  <th>时间</th>
-                  <th>源视频</th>
-                  <th>中心</th>
-                  <th>窗宽</th>
-                </tr>
-              </thead>
-              <tbody>
-                {#each exports as x (x.id)}
+            <section class="panel">
+              <table>
+                <thead>
                   <tr>
-                    <td class="mono">
-                      {new Date(x.createdAt * 1000).toLocaleString("zh-CN", { hour12: false })}
-                    </td>
-                    <td class="mono" title={x.exportPath}>{x.mediaFilename}</td>
-                    <td class="mono">T{x.centerT.toFixed(3)}</td>
-                    <td class="mono">{x.windowW.toFixed(1)}s</td>
+                    <th>时间</th>
+                    <th>源视频</th>
+                    <th>中心</th>
+                    <th>窗宽</th>
                   </tr>
-                {/each}
-              </tbody>
-            </table>
+                </thead>
+                <tbody>
+                  {#each exports as x (x.id)}
+                    <tr>
+                      <td class="mono">
+                        {new Date(x.createdAt * 1000).toLocaleString("zh-CN", { hour12: false })}
+                      </td>
+                      <td class="mono" title={x.exportPath}>{x.mediaFilename}</td>
+                      <td class="mono">T{x.centerT.toFixed(3)}</td>
+                      <td class="mono">{x.windowW.toFixed(1)}s</td>
+                    </tr>
+                  {/each}
+                </tbody>
+              </table>
+            </section>
           {/if}
-        </section>
-      {:else if view === "logs"}
-        <div class="page-head loghead">
-          <h1>日志</h1>
-          <span class="count">{log.length} 条</span>
-          <span class="grow"></span>
-          <button class="mini" onclick={clearLog}>清空</button>
         </div>
-        <div class="logpage" bind:this={logBody}>
+      </div>
+    {:else if view === "logs"}
+      <div class="page">
+        <header class="bar">
+          <h1>日志</h1>
+          <span class="badge">{log.length} 条</span>
+          <span class="grow"></span>
+          <button class="btn ghost sm" onclick={clearLog}>清空</button>
+        </header>
+        <div class="page-body logbody" bind:this={logBody}>
           {#if log.length === 0}
             <div class="hint">暂无日志。扫描、导出与设置操作都会记录在这里。</div>
           {:else}
@@ -1077,121 +1269,126 @@
             {/each}
           {/if}
         </div>
-      {:else}
-        <div class="page-head">
+      </div>
+    {:else}
+      <div class="page">
+        <header class="bar">
           <h1>设置</h1>
+          <span class="grow"></span>
+          {#if saved}
+            <span class="saved">
+              <span class="bi">{@html iconSvg("check")}</span>已保存,立即生效
+            </span>
+          {/if}
+        </header>
+        <div class="page-body">
+          {#if draft}
+            <section class="panel">
+              <header class="panel-head">目录</header>
+              <div class="panel-body">
+                <div class="row">
+                  <label>源目录</label>
+                  <input readonly value={draft.srcDir} placeholder="快速模式与人工精选共用" />
+                  <button class="btn outline" onclick={() => pickDir("src")}>选择…</button>
+                </div>
+                <div class="row">
+                  <label>导出目录</label>
+                  <input readonly value={draft.exportDir} placeholder="动图将落在此目录" />
+                  <button class="btn outline" onclick={() => pickDir("out")}>选择…</button>
+                </div>
+                <div class="hint">源目录跨模式共用:这里选一次,快速模式与人工精选同步生效。</div>
+              </div>
+            </section>
+            <section class="panel">
+              <header class="panel-head">快速模式参数</header>
+              <div class="panel-body">
+                <div class="row">
+                  <label>窗宽 W</label>
+                  <select bind:value={draft.windowW}>
+                    {#each [2.0, 3.0, 4.0] as w (w)}
+                      <option value={w}>{w.toFixed(1)}s</option>
+                    {/each}
+                  </select>
+                  <span class="hint">单个动图覆盖的时长</span>
+                </div>
+                <div class="row">
+                  <label>抖动 Δ</label>
+                  <select bind:value={draft.jitter}>
+                    {#each [0, 0.3, 0.6, 1.0, 1.5] as d (d)}
+                      <option value={d}>{d.toFixed(1)}s</option>
+                    {/each}
+                  </select>
+                  <span class="hint">0 = 完全固定、可复现</span>
+                </div>
+                <div class="row">
+                  <label>张数策略</label>
+                  <label class="inline">
+                    <input type="checkbox" bind:checked={draft.byLength} />按长度递增
+                  </label>
+                  {#if draft.byLength}
+                    <span>封顶</span>
+                    <select bind:value={draft.maxN}>
+                      {#each [3, 4, 5, 6, 7, 8, 9, 10, 11, 12] as n (n)}
+                        <option value={n}>{n}</option>
+                      {/each}
+                    </select>
+                  {:else}
+                    <span class="hint">固定 3 张:不随长度增长、不泛滥</span>
+                  {/if}
+                </div>
+                <div class="row">
+                  <label>像素探针</label>
+                  <label class="inline">
+                    <input type="checkbox" bind:checked={draft.skipBlack} />跳黑帧
+                  </label>
+                  <label class="inline">
+                    <input type="checkbox" bind:checked={draft.findSharpest} />寻最清晰帧
+                  </label>
+                </div>
+                <div class="hint">
+                  选段时自动避开开头黑帧、把窗中心挪到 ±0.5s 内最清晰的帧(PRD §6.4);精选模式 F
+                  键用同一算法(±1.5s)。
+                </div>
+                <div class="row">
+                  <button class="btn primary" onclick={saveSettings}>保存</button>
+                  <button class="btn outline" onclick={resetSettings}>恢复默认</button>
+                </div>
+              </div>
+            </section>
+          {/if}
+          <section class="panel">
+            <header class="panel-head">导出格式</header>
+            <div class="panel-body">
+              <ul class="samples">
+                <li>vivo:同名配对(D13)· JPEG + MP4 · H.264 Constrained Baseline · 双端实况凭据</li>
+                <li>苹果实况(HEIC + MOV)与 GCamera 单文件(小米/三星)随后续里程碑接入</li>
+              </ul>
+            </div>
+          </section>
         </div>
-        {#if draft}
-          <section class="card">
-            <h2>目录</h2>
-            <div class="row">
-              <label>源目录</label>
-              <input readonly value={draft.srcDir} placeholder="快速模式与人工精选共用" />
-              <button onclick={() => pickDir("src")}>选择…</button>
-            </div>
-            <div class="row">
-              <label>导出目录</label>
-              <input readonly value={draft.exportDir} placeholder="动图将落在此目录" />
-              <button onclick={() => pickDir("out")}>选择…</button>
-            </div>
-            <div class="hint">源目录跨模式共用:这里选一次,快速模式与人工精选同步生效。</div>
-          </section>
-          <section class="card">
-            <h2>快速模式参数</h2>
-            <div class="row">
-              <label>窗宽 W</label>
-              <select bind:value={draft.windowW}>
-                {#each [2.0, 3.0, 4.0] as w (w)}
-                  <option value={w}>{w.toFixed(1)}s</option>
-                {/each}
-              </select>
-              <span class="hint">单个动图覆盖的时长</span>
-            </div>
-            <div class="row">
-              <label>抖动 Δ</label>
-              <select bind:value={draft.jitter}>
-                {#each [0, 0.3, 0.6, 1.0, 1.5] as d (d)}
-                  <option value={d}>{d.toFixed(1)}s</option>
-                {/each}
-              </select>
-              <span class="hint">0 = 完全固定、可复现</span>
-            </div>
-            <div class="row">
-              <label>张数策略</label>
-              <label class="inline">
-                <input type="checkbox" bind:checked={draft.byLength} /> 按长度递增
-              </label>
-              {#if draft.byLength}
-                <span>封顶</span>
-                <select bind:value={draft.maxN}>
-                  {#each [3, 4, 5, 6, 7, 8, 9, 10, 11, 12] as n (n)}
-                    <option value={n}>{n}</option>
-                  {/each}
-                </select>
-              {:else}
-                <span class="hint">固定 3 张:不随长度增长、不泛滥</span>
-              {/if}
-            </div>
-          <div class="row">
-            <label>像素探针</label>
-            <label class="inline">
-              <input type="checkbox" bind:checked={draft.skipBlack} /> 跳黑帧
-            </label>
-            <label class="inline">
-              <input type="checkbox" bind:checked={draft.findSharpest} /> 寻最清晰帧
-            </label>
-          </div>
-          <div class="hint">
-            选段时自动避开开头黑帧、把窗中心挪到 ±0.5s 内最清晰的帧(PRD §6.4);精选模式 F 键用同一算法(±1.5s)。
-          </div>
-          <div class="row">
-            <button class="primary" onclick={saveSettings}>保存</button>
-            <button onclick={resetSettings}>恢复默认</button>
-            {#if saved}<span class="hint">✓ 已保存,立即生效</span>{/if}
-          </div>
-          </section>
-        {/if}
-        <section class="card">
-          <h2>导出格式</h2>
-          <ul class="samples">
-            <li>vivo:同名配对(D13)· JPEG + MP4 · H.264 Constrained Baseline · 双端实况凭据</li>
-            <li>苹果实况(HEIC + MOV)与 GCamera 单文件(小米/三星)随后续里程碑接入</li>
-          </ul>
-        </section>
-      {/if}
-    </div>
+      </div>
+    {/if}
 
-      {#if view === "quick"}
-        <div class="actionbar">
-          <span class="status" class:mono={exporting}>{statusText}</span>
-          <span class="grow"></span>
-          <button
-            class="primary exportbtn"
-            onclick={doExport}
-            disabled={scanning || exporting || !settings?.srcDir || !settings?.exportDir}
-          >
-            {exporting ? `导出中 ${pct}%` : "开始导出"}
-          </button>
-        </div>
-      {:else if view === "gallery"}
-        <div class="actionbar">
-          <span class="status">
-            {galleryBusy ? "导出中…" : `${selectedCount} 张待导出 · 关闭窗口 = 放弃所选`}
-          </span>
-          <span class="grow"></span>
-          <button
-            class="primary exportbtn"
-            onclick={confirmGalleryExport}
-            disabled={!selectedCount || galleryBusy}
-          >
-            {galleryBusy ? "导出中…" : `确认导出 ${selectedCount} 张`}
-          </button>
-        </div>
-      {/if}
+    {#if ctx}
+      <div class="ctx" style={`left:${ctx.x}px;top:${ctx.y}px`}>
+        <button
+          class="ctx-item"
+          onclick={() => {
+            const m = ctx!.media;
+            closeCtx();
+            openPicker(m);
+          }}
+        >
+          进入精选
+        </button>
+        <button class="ctx-item" onclick={ctxOpenFolder}>打开所在文件夹</button>
+      </div>
+    {/if}
   </main>
 </div>
 
 <style>
+  /* ===== 骨架:侧栏 + 主体(OpenCut shell:扁平面板,1px 边框分隔)===== */
   .shell {
     display: flex;
     height: 100vh;
@@ -1199,16 +1396,13 @@
   }
 
   aside {
-    background: #0d0d10;
-  }
-
-  aside:first-child {
-    width: 200px;
+    width: 184px;
     flex: none;
     display: flex;
     flex-direction: column;
-    border-right: 1px solid rgba(255, 255, 255, 0.07);
-    padding: 16px 10px 12px;
+    background: var(--card);
+    border-right: 1px solid var(--border);
+    padding: 10px 8px;
   }
 
   nav {
@@ -1222,54 +1416,63 @@
     display: flex;
     align-items: center;
     gap: 10px;
+    width: 100%;
+    height: 32px;
+    padding: 0 10px;
+    border-radius: var(--radius-md);
+    color: var(--muted-fg);
+    font-size: 13px;
     text-align: left;
-    padding: 10px 12px;
-    border: none;
-    border-radius: 8px;
-    color: rgba(255, 255, 255, 0.62);
-    font-size: 14px;
-    background: transparent;
+    transition:
+      background 0.1s,
+      color 0.1s;
   }
 
   .nav-item:hover {
-    background: rgba(255, 255, 255, 0.06);
-    color: #fff;
+    background: var(--accent);
+    color: var(--fg);
   }
 
   .nav-item.active {
-    background: rgba(255, 255, 255, 0.1);
-    color: #fff;
-    border: none;
-    box-shadow: inset 2px 0 0 #f2f2f2;
+    background: var(--accent);
+    color: var(--fg);
   }
 
-  .nav-item .ico {
-    filter: grayscale(1);
-    font-size: 15px;
+  .ico {
+    display: inline-flex;
+    flex: none;
   }
 
-  .soon {
-    margin-left: auto;
-    font-size: 10px;
-    color: rgba(255, 255, 255, 0.35);
-    border: 1px solid rgba(255, 255, 255, 0.14);
-    border-radius: 999px;
-    padding: 1px 7px;
+  .ico :global(svg) {
+    width: 16px;
+    height: 16px;
+    display: block;
+  }
+
+  .bi {
+    display: inline-flex;
+    flex: none;
+  }
+
+  .bi :global(svg) {
+    width: 14px;
+    height: 14px;
+    display: block;
   }
 
   .foot {
-    padding: 12px 8px 0;
-    border-top: 1px solid rgba(255, 255, 255, 0.07);
+    border-top: 1px solid var(--border);
+    padding: 10px 8px 0;
   }
 
   .ver {
     font-size: 12px;
-    color: rgba(255, 255, 255, 0.5);
+    color: var(--muted-fg);
   }
 
   .foot .sub {
     font-size: 11px;
-    color: rgba(255, 255, 255, 0.28);
+    color: rgba(255, 255, 255, 0.32);
     margin-top: 2px;
   }
 
@@ -1278,100 +1481,105 @@
     display: flex;
     flex-direction: column;
     min-width: 0;
-    background: #0a0a0c;
+    background: var(--bg);
   }
 
-  .scroll {
+  .page,
+  .picker {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+  }
+
+  /* ===== 页头工具条(OpenCut 面板头:小标题 + 右侧动作)===== */
+  .bar {
+    flex: none;
+    height: 44px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 0 12px;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .bar h1 {
+    font-size: 14px;
+    font-weight: 600;
+    margin: 0;
+  }
+
+  .phtitle {
+    max-width: 420px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .grow {
+    flex: 1;
+  }
+
+  .page-body {
     flex: 1;
     overflow-y: auto;
-    padding: 22px 26px 30px;
+    padding: 16px 18px 24px;
+    min-height: 0;
   }
 
-  .actionbar {
-    border-top: 1px solid rgba(255, 255, 255, 0.08);
-    background: #0d0d10;
-    padding: 12px 26px;
-    display: flex;
-    align-items: center;
-    gap: 14px;
-  }
-
-  .actionbar .status {
-    color: rgba(255, 255, 255, 0.55);
-    font-size: 13px;
-  }
-
-  .exportbtn {
-    padding: 10px 30px;
-    font-size: 15px;
-    border-radius: 8px;
-  }
-
-  .page-head {
-    margin-bottom: 16px;
-  }
-
-  .page-head h1 {
-    font-size: 20px;
-    margin: 0;
-    font-weight: 700;
-    color: #fff;
-  }
-
-  .loghead {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-  }
-
-  .loghead .count {
-    font-size: 12px;
-    color: rgba(255, 255, 255, 0.4);
-  }
-
-  .loghead .mini {
-    padding: 2px 12px;
-    font-size: 12px;
-    border-radius: 6px;
-  }
-
-  .logpage {
-    background: #0d0d10;
-    border: 1px solid rgba(255, 255, 255, 0.07);
-    border-radius: 12px;
-    padding: 12px 16px;
-    min-height: 60vh;
-    max-height: calc(100vh - 190px);
-    overflow-y: auto;
+  .mono {
     font-family: Consolas, monospace;
-    font-size: 12.5px;
-    line-height: 1.9;
   }
 
-  .logline {
-    display: flex;
-    gap: 12px;
-    color: rgba(255, 255, 255, 0.6);
-    word-break: break-all;
+  .hint {
+    color: var(--muted-fg);
+    font-size: 12px;
+    margin: 6px 0;
   }
 
-  .logline .lt {
+  /* ===== 通用元件 ===== */
+  .badge {
+    font-size: 11px;
+    color: rgba(255, 255, 255, 0.75);
+    background: var(--secondary);
+    border-radius: 999px;
+    padding: 2px 8px;
     flex: none;
-    width: 76px;
-    color: rgba(255, 255, 255, 0.3);
+    line-height: 1.4;
   }
 
-  .logline.ok .lm {
-    color: #fff;
+  .badge.dim {
+    color: var(--muted-fg);
   }
 
-  .logline.warn .lm {
-    color: rgba(255, 255, 255, 0.85);
-  }
-
-  .logline.err .lm {
-    color: rgba(255, 255, 255, 0.95);
+  .badge.flag {
+    background: var(--primary);
+    color: #111;
     font-weight: 600;
+  }
+
+  .panel {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    overflow: hidden;
+    margin-bottom: 14px;
+  }
+
+  .panel-head {
+    height: 40px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 0 14px;
+    border-bottom: 1px solid var(--border);
+    font-size: 13px;
+    font-weight: 500;
+  }
+
+  .panel-body {
+    padding: 12px 14px;
   }
 
   .row {
@@ -1383,68 +1591,114 @@
   }
 
   .row label {
-    color: rgba(255, 255, 255, 0.45);
+    color: var(--muted-fg);
     min-width: 56px;
     font-size: 13px;
   }
 
-  .row input {
+  .row input:not([type="checkbox"]) {
     flex: 1;
     min-width: 240px;
+  }
+
+  .row select {
+    width: 96px;
   }
 
   .inline {
     display: flex;
     align-items: center;
     gap: 6px;
-    min-width: 0;
-    color: rgba(255, 255, 255, 0.75);
-  }
-
-  .inline input[type="checkbox"] {
-    width: auto;
-    min-width: 0;
-    flex: none;
-  }
-
-  select {
-    width: 90px;
-  }
-
-  .card {
-    background: #121317;
-    border: 1px solid rgba(255, 255, 255, 0.07);
-    border-radius: 12px;
-    padding: 16px 18px;
-    margin-bottom: 14px;
-  }
-
-  .card h2 {
-    font-size: 14px;
-    font-weight: 600;
-    margin: 0 0 12px;
-    color: rgba(255, 255, 255, 0.85);
-  }
-
-  .card > .row span {
-    color: rgba(255, 255, 255, 0.45);
+    color: rgba(255, 255, 255, 0.78);
     font-size: 13px;
   }
 
-  .grow {
-    flex: 1;
+  .samples {
+    list-style: none;
+    margin: 0 0 6px;
+    padding: 0;
+    color: rgba(255, 255, 255, 0.62);
+    font-size: 12.5px;
+    line-height: 2;
   }
 
-  .hint {
-    color: rgba(255, 255, 255, 0.4);
+  .saved {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
     font-size: 12px;
-    margin: 6px 0;
+    color: var(--muted-fg);
   }
 
-  .mono {
-    font-family: Consolas, monospace;
+  .notice {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    background: rgba(255, 255, 255, 0.04);
+    border-radius: var(--radius-md);
+    padding: 8px 12px;
+    margin: 0 0 12px;
+    color: rgba(255, 255, 255, 0.8);
+    font-size: 13px;
   }
 
+  .dirrow {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 2px 0 14px;
+  }
+
+  .dirlab {
+    font-size: 12px;
+    color: var(--muted-fg);
+    flex: none;
+  }
+
+  .dirrow input {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .dirrow .btn {
+    flex: none;
+  }
+
+  .scanrow {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin: 0 0 12px;
+  }
+
+  .scanrow progress {
+    flex: 1;
+    height: 4px;
+  }
+
+  .scann {
+    font-size: 12px;
+    color: var(--muted-fg);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    max-width: 420px;
+  }
+
+  .secthead {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 16px 0 10px;
+  }
+
+  .sectt {
+    font-size: 13px;
+    font-weight: 600;
+  }
+
+  /* ===== 素材卡片 ===== */
   .grid {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
@@ -1452,11 +1706,11 @@
   }
 
   .filmcard {
-    background: rgba(255, 255, 255, 0.03);
-    border: 1px solid rgba(255, 255, 255, 0.08);
-    border-radius: 10px;
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
     overflow: hidden;
-    transition: border-color 0.15s;
+    transition: border-color 0.12s;
   }
 
   .filmcard:hover {
@@ -1479,7 +1733,7 @@
     display: flex;
     align-items: center;
     gap: 8px;
-    padding: 8px 10px;
+    padding: 7px 10px;
   }
 
   .fname {
@@ -1492,149 +1746,87 @@
     color: rgba(255, 255, 255, 0.8);
   }
 
-  .badge {
-    font-size: 11px;
-    color: rgba(255, 255, 255, 0.75);
-    background: rgba(255, 255, 255, 0.08);
-    border-radius: 999px;
-    padding: 1px 8px;
-    flex: none;
-  }
-
-  .badge.dim {
-    color: rgba(255, 255, 255, 0.4);
-  }
-
-  .samples {
-    list-style: none;
-    margin: 0;
-    padding: 0;
-    color: rgba(255, 255, 255, 0.62);
-    font-size: 13px;
-    line-height: 2;
-  }
-
-  .bad {
-    color: rgba(255, 255, 255, 0.5);
-    word-break: break-all;
-  }
-
-  .strong {
-    color: #fff;
-  }
-
-  .dim {
-    color: rgba(255, 255, 255, 0.45);
-  }
-
-  .error {
-    border-color: rgba(255, 255, 255, 0.25);
-    background: rgba(255, 255, 255, 0.04);
-    color: rgba(255, 255, 255, 0.8);
-  }
-
+  /* ===== 空状态(shadcn empty 居中式)===== */
   .placeholder {
     display: flex;
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    min-height: 46vh;
-    color: rgba(255, 255, 255, 0.5);
     text-align: center;
+    min-height: 46vh;
+    padding: 40px 16px;
+    color: var(--muted-fg);
   }
 
-  .ph-icon {
-    font-size: 40px;
-    filter: grayscale(1);
-    opacity: 0.7;
+  .ph-ico {
+    width: 48px;
+    height: 48px;
+    border: 1px solid var(--border);
+    background: var(--card);
+    border-radius: 12px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .ph-ico :global(svg) {
+    width: 20px;
+    height: 20px;
+    display: block;
   }
 
   .placeholder h2 {
-    color: rgba(255, 255, 255, 0.8);
-    font-size: 16px;
-    margin: 14px 0 6px;
+    color: rgba(255, 255, 255, 0.85);
+    font-size: 15px;
+    font-weight: 600;
+    margin: 14px 0 0;
   }
 
   .placeholder p {
-    max-width: 460px;
+    max-width: 440px;
     font-size: 13px;
     line-height: 1.8;
+    margin: 6px 0 14px;
   }
 
-  table {
-    width: 100%;
-    border-collapse: collapse;
-    font-size: 13px;
-  }
-
-  th {
-    text-align: left;
-    color: rgba(255, 255, 255, 0.4);
-    font-weight: 500;
-    padding: 6px 10px;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.1);
-  }
-
-  td {
-    padding: 7px 10px;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.05);
-    color: rgba(255, 255, 255, 0.75);
-  }
-
-  td.mono {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    max-width: 320px;
-  }
-
-  progress {
-    width: 100%;
-    height: 8px;
-  }
-
-  /* —— 人工精选(M3)—— */
-  .pickhead {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-  }
-
-  .phtitle {
-    font-size: 16px;
-    max-width: 420px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .mini {
-    padding: 2px 10px;
-    font-size: 12px;
-    border-radius: 6px;
+  /* ===== 底部动作条 ===== */
+  .actionbar {
     flex: none;
-  }
-
-  .libhead {
+    height: 52px;
     display: flex;
     align-items: center;
     gap: 12px;
+    padding: 0 12px;
+    border-top: 1px solid var(--border);
+    background: var(--card);
+  }
+
+  .actionbar .status {
+    color: var(--muted-fg);
+    font-size: 12px;
+  }
+
+  /* ===== 精选编辑器(OpenCut 三段式:头 / 预览+检查器 / 时间线)===== */
+  .pmain {
+    flex: 1;
+    display: flex;
+    min-height: 0;
   }
 
   .videobox {
+    flex: 1;
+    min-width: 0;
     position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
     background: #000;
-    border: 1px solid rgba(255, 255, 255, 0.08);
-    border-radius: 10px;
-    overflow: hidden;
-    margin-bottom: 10px;
   }
 
   .videobox video {
     display: block;
-    width: 100%;
-    max-height: 40vh;
-    background: #000;
+    max-width: 100%;
+    max-height: 100%;
   }
 
   .vtime {
@@ -1643,24 +1835,134 @@
     bottom: 8px;
     background: rgba(0, 0, 0, 0.65);
     color: rgba(255, 255, 255, 0.85);
-    border-radius: 6px;
+    border-radius: var(--radius-sm);
     padding: 2px 8px;
     font-size: 12px;
     pointer-events: none;
   }
 
-  .tlhint {
-    margin-bottom: 8px;
+  .flist {
+    width: 280px;
+    flex: none;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    background: var(--card);
+    border-left: 1px solid var(--border);
+  }
+
+  .flist-head {
+    height: 36px;
+    flex: none;
+    display: flex;
+    align-items: center;
+    padding: 0 12px;
+    border-bottom: 1px solid var(--border);
+    font-size: 12px;
+    color: var(--muted-fg);
+  }
+
+  .flist-scroll {
+    flex: 1;
+    overflow-y: auto;
+    padding: 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .fempty {
+    font-size: 12.5px;
+    color: var(--muted-fg);
+    line-height: 1.8;
+    padding: 8px 4px;
+  }
+
+  .frow {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 8px 6px 10px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    background: var(--bg);
+    cursor: pointer;
+    font-size: 12.5px;
+    color: rgba(255, 255, 255, 0.78);
+  }
+
+  .frow:hover {
+    border-color: rgba(255, 255, 255, 0.28);
+  }
+
+  .frow.sel {
+    border-color: rgba(255, 255, 255, 0.55);
+    background: rgba(255, 255, 255, 0.05);
+  }
+
+  .frow.junk {
+    opacity: 0.45;
+  }
+
+  .fidx {
+    color: var(--muted-fg);
+    flex: none;
+  }
+
+  .ftime {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .ftime em {
+    font-style: normal;
+    color: var(--muted-fg);
+    font-size: 11px;
+    margin-left: 8px;
+  }
+
+  .fbtns {
+    display: flex;
+    gap: 4px;
+    flex: none;
+  }
+
+  .tlzone {
+    flex: none;
+    border-top: 1px solid var(--border);
+    background: var(--card);
+  }
+
+  .tbar {
+    height: 36px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 0 10px;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .tbar .hint {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    margin: 0;
+  }
+
+  .ttime {
+    font-size: 12px;
+    color: rgba(255, 255, 255, 0.85);
+    flex: none;
   }
 
   .tl-wrap {
     overflow-x: auto;
     overflow-y: hidden;
-    border: 1px solid rgba(255, 255, 255, 0.1);
-    border-radius: 10px;
-    background: #0d0d10;
-    padding: 0;
-    margin-bottom: 14px;
   }
 
   .track {
@@ -1693,7 +1995,7 @@
   }
 
   .twin.sel {
-    border-color: #f2f2f2;
+    border-color: var(--primary);
     background: rgba(255, 255, 255, 0.16);
   }
 
@@ -1706,18 +2008,24 @@
     position: absolute;
     bottom: 0;
     transform: translateX(-50%);
-    background: #0d0d10;
-    border: 1px solid #f2f2f2;
+    background: var(--bg);
+    border: 1px solid var(--primary);
     border-bottom: none;
-    border-radius: 6px 6px 0 0;
-    padding: 1px 5px 0;
-    font-size: 12px;
+    border-radius: var(--radius-sm) var(--radius-sm) 0 0;
+    padding: 2px 4px 0;
     cursor: grab;
-    line-height: 1.4;
+    line-height: 1;
+  }
+
+  .flagmark .bi :global(svg) {
+    width: 12px;
+    height: 12px;
+    display: block;
   }
 
   .flagmark.sel {
-    background: #f2f2f2;
+    background: var(--primary);
+    color: #111;
   }
 
   .flagmark.junk {
@@ -1729,58 +2037,11 @@
     top: 0;
     bottom: 0;
     width: 2px;
-    background: #f2f2f2;
+    background: var(--primary);
     pointer-events: none;
   }
 
-  .flist {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-  }
-
-  .frow {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    padding: 8px 12px;
-    border: 1px solid rgba(255, 255, 255, 0.08);
-    border-radius: 8px;
-    cursor: pointer;
-    font-size: 13px;
-    color: rgba(255, 255, 255, 0.75);
-  }
-
-  .frow:hover {
-    border-color: rgba(255, 255, 255, 0.3);
-  }
-
-  .frow.sel {
-    border-color: rgba(255, 255, 255, 0.5);
-    background: rgba(255, 255, 255, 0.05);
-  }
-
-  .frow.junk {
-    opacity: 0.45;
-  }
-
-  .frow .fidx {
-    color: rgba(255, 255, 255, 0.4);
-    flex: none;
-  }
-
-  /* —— 画廊(Screen C,M4)—— */
-  .galleryhead {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-  }
-
-  .galleryhead .count {
-    font-size: 12px;
-    color: rgba(255, 255, 255, 0.4);
-  }
-
+  /* ===== 画廊(Screen C)===== */
   .ggrid {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
@@ -1788,9 +2049,9 @@
   }
 
   .gcard {
-    background: rgba(255, 255, 255, 0.03);
-    border: 1px solid rgba(255, 255, 255, 0.08);
-    border-radius: 10px;
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
     overflow: hidden;
   }
 
@@ -1829,20 +2090,111 @@
     left: 8px;
     top: 8px;
     background: rgba(0, 0, 0, 0.6);
-    border-radius: 6px;
-    padding: 2px 4px;
+    border-radius: var(--radius-sm);
+    padding: 3px 4px;
     display: flex;
-  }
-
-  .gsel input {
-    width: auto;
-    min-width: 0;
-    flex: none;
   }
 
   .gdel {
     position: absolute;
     right: 8px;
     top: 8px;
+  }
+
+  /* ===== 记录表 ===== */
+  .panel > table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12.5px;
+  }
+
+  th {
+    text-align: left;
+    color: var(--muted-fg);
+    font-weight: 500;
+    font-size: 12px;
+    padding: 9px 14px;
+    border-bottom: 1px solid var(--border);
+  }
+
+  td {
+    padding: 8px 14px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+    color: rgba(255, 255, 255, 0.78);
+  }
+
+  tbody tr:hover {
+    background: rgba(255, 255, 255, 0.03);
+  }
+
+  td.mono {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    max-width: 340px;
+  }
+
+  /* ===== 日志(扁平行 + 发丝分隔)===== */
+  .logbody {
+    padding: 8px 18px 24px;
+  }
+
+  .logline {
+    display: flex;
+    gap: 12px;
+    padding: 3px 0;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.04);
+    font-family: Consolas, monospace;
+    font-size: 12.5px;
+    line-height: 1.7;
+    color: rgba(255, 255, 255, 0.6);
+    word-break: break-all;
+  }
+
+  .logline .lt {
+    flex: none;
+    width: 76px;
+    color: rgba(255, 255, 255, 0.3);
+  }
+
+  .logline.ok .lm {
+    color: var(--fg);
+  }
+
+  .logline.warn .lm {
+    color: rgba(255, 255, 255, 0.85);
+  }
+
+  .logline.err .lm {
+    color: var(--fg);
+    font-weight: 600;
+  }
+
+  /* ===== 右键菜单(shadcn context-menu)===== */
+  .ctx {
+    position: fixed;
+    z-index: 100;
+    min-width: 180px;
+    background: var(--popover);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    padding: 4px;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+  }
+
+  .ctx-item {
+    display: flex;
+    align-items: center;
+    width: 100%;
+    height: 28px;
+    padding: 0 8px;
+    border-radius: var(--radius-sm);
+    color: var(--fg);
+    font-size: 13px;
+    text-align: left;
+  }
+
+  .ctx-item:hover {
+    background: var(--accent);
   }
 </style>
