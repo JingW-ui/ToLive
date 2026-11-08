@@ -186,3 +186,14 @@ v2 包(单文件 GCamera,无填充 offset)在 vivo S15 相册仍 9/9 全静态�
 - **卡片即点即进**:素材卡整卡 click/Enter = openPicker(role=button + tabindex),移除冗余「精选」小按钮;右键菜单保留。
 - **顺手小项**:播放速度 0.5/1/2× 循环按钮(tbar);未选中旗标时 ←/→ = 逐帧 seek(选中时仍为微调旗标)。
 - 验证:40 tests / clippy 0 / svelte-check 0 error / vite build。**遗留**:缩放超过 240 帧密度后仍会拉伸(zoom-自适应重抽为后续选项);旗标行封面微缩图、重叠窗警示待用户挑选(D21 讨论)。
+
+## D22 · 时间轴手势对齐 Concat(2026-11-08)
+
+以 Concat(GPUI 视频编辑器)时间轴实现(`panes/timeline.rs` + `ui/timeline/lanes.slint`)为参照,二次打磨精选页进度条:
+
+- **缩放与手势成正比**:Ctrl/⌘+滚轮因数 = `pow(1.0025, -ΔY)`(每事件限 0.5~2×)——触控板连续小增量不再被固定倍率"一步跳三档";缩放范围放宽到 0.25~1200 px/s,打开精选初始缩放改为 `900/时长`(45 分钟片 ≈0.33px/s 一屏总览)。
+- **ZoomToFit / Zoom±**:走带条右侧新增 适配全片(时长×1.05 摊到视口宽)/ − / + 按钮;键盘/按钮缩放的锚点规则照搬 Concat——播放头在视口内锚播放头,否则锚视口中心。
+- **刻度尺 = 擦洗条**:按下即 seek、拖动跟随(mousemove→seekTo);悬停显示虚线预览轴 + 时间气泡(Concat 的 hover axis),拖擦洗时隐藏以免与播放头叠影。
+- **刻度按可视窗渲染**(Concat first-tick 法):`scroll`/`resize` 同步 `{left,w}` 进状态,刻度从 `floor(scroll/step)` 起只画视口 ±1 屏(≤15 根),彻底摆脱"从 0 铺到片尾"的节点数与缩放梯上限;步长梯细化到 0.1s(90px 最小间距)。
+- 修复:track 与 tl-wrap 双重 onwheel 导致滚轮事件处理两次(平移两倍速)。
+- 验证:svelte-check 0 error / vite build;release 需 `cargo clean -p tolive-app --release` 再链(dist 变更不触发 shell 重建,重蹈 D16)。

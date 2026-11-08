@@ -119,9 +119,28 @@
   let saveTimer: ReturnType<typeof setTimeout> | null = null;
   const SPEEDS = [0.5, 1, 2];
   let speedIdx = $state(1);
+  // 时间轴视口(Concat 式):刻度只渲染可视窗,滚动/缩放恒定少量 DOM
+  let tlView = $state({ left: 0, w: 1200 });
+  let hoverT = $state<number | null>(null);
+  let scrubbing = $state(false);
 
   $effect(() => {
     if (videoEl) videoEl.playbackRate = SPEEDS[speedIdx];
+  });
+
+  $effect(() => {
+    const el = scrollEl;
+    if (!el) return;
+    const sync = () => {
+      tlView = { left: el.scrollLeft, w: el.clientWidth };
+    };
+    sync();
+    el.addEventListener("scroll", sync, { passive: true });
+    window.addEventListener("resize", sync);
+    return () => {
+      el.removeEventListener("scroll", sync);
+      window.removeEventListener("resize", sync);
+    };
   });
 
   // —— 画廊(Screen C,M4)——
@@ -182,6 +201,10 @@
       '<polygon points="19 20 9 12 19 4 19 20"/><line x1="5" x2="5" y1="19" y2="5"/>',
     "skip-fwd":
       '<polygon points="5 4 15 12 5 20 5 4"/><line x1="19" x2="19" y1="5" y2="19"/>',
+    plus: '<path d="M5 12h14"/><path d="M12 5v14"/>',
+    minus: '<path d="M5 12h14"/>',
+    "maximize-2":
+      '<polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" x2="14" y1="3" y2="10"/><line x1="3" x2="10" y1="21" y2="14"/>',
     "undo-2":
       '<path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5v0a5.5 5.5 0 0 1-5.5 5.5H11"/>',
     "redo-2":
@@ -421,7 +444,7 @@
       redoStack = [];
       curTime = 0;
       playing = false;
-      pxPerSec = Math.max(8, Math.min(600, 900 / Math.max(pm.duration, 0.1)));
+      pxPerSec = Math.max(0.25, Math.min(600, 900 / Math.max(pm.duration, 0.1)));
       pickerOpen = true;
       view = "picker";
       appendLog(`进入精选:${m.filename}(已有旗标 ${flags.length})`);
@@ -610,41 +633,115 @@
     window.addEventListener("mouseup", up);
   }
 
-  // 滚轮 = 平移;Ctrl/⌘+滚轮 = 以光标为锚缩放(D21)
+  const ZOOM_MIN = 0.25;
+  const ZOOM_MAX = 1200;
+
+  // 缩放一个因数,锚点时刻保持在原屏幕位置;无锚点时用 Concat 的默认:
+  // 播放头在视口内则锚播放头,否则锚视口中心。
+  function zoomSteps(factor: number, anchorT?: number) {
+    const el = scrollEl;
+    if (!el || !pm) return;
+    const before = pxPerSec;
+    const after = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, before * factor));
+    if (after === before) return;
+    let at: number;
+    let mx: number;
+    if (anchorT != null) {
+      at = anchorT;
+      mx = at * before - el.scrollLeft;
+    } else {
+      const phx = curTime * before;
+      if (phx >= el.scrollLeft && phx <= el.scrollLeft + el.clientWidth) {
+        at = curTime;
+        mx = phx - el.scrollLeft;
+      } else {
+        at = (el.scrollLeft + el.clientWidth / 2) / before;
+        mx = el.clientWidth / 2;
+      }
+    }
+    pxPerSec = after;
+    requestAnimationFrame(() => {
+      if (scrollEl) scrollEl.scrollLeft = Math.max(0, at * after - mx);
+    });
+  }
+
+  // 适配全片(Concat ZoomToFit):时长 ×1.05 摊到视口宽
+  function zoomFit() {
+    if (!scrollEl || !pm) return;
+    pxPerSec = Math.min(
+      ZOOM_MAX,
+      Math.max(ZOOM_MIN, scrollEl.clientWidth / (pm.duration * 1.05)),
+    );
+    requestAnimationFrame(() => {
+      if (scrollEl) scrollEl.scrollLeft = 0;
+    });
+  }
+
+  // 滚轮 = 平移;Ctrl/⌘+滚轮 = 以光标为锚缩放(D22:与手势成正比,触控板不跳档)
   function onWheel(e: WheelEvent) {
     if (!pm || !scrollEl) return;
     e.preventDefault();
     if (e.ctrlKey || e.metaKey) {
+      const factor = Math.min(2, Math.max(0.5, Math.pow(1.0025, -e.deltaY)));
       const rect = scrollEl.getBoundingClientRect();
-      const mx = e.clientX - rect.left;
-      const t = (scrollEl.scrollLeft + mx) / pxPerSec;
-      pxPerSec = Math.min(600, Math.max(8, pxPerSec * (e.deltaY < 0 ? 1.2 : 1 / 1.2)));
-      requestAnimationFrame(() => {
-        if (scrollEl) scrollEl.scrollLeft = Math.max(0, t * pxPerSec - mx);
-      });
+      const t = (scrollEl.scrollLeft + e.clientX - rect.left) / pxPerSec;
+      zoomSteps(factor, t);
     } else {
       scrollEl.scrollLeft += e.deltaY + e.deltaX;
     }
   }
 
-  // 刻度尺:步长自适应缩放,并限制 DOM 节点数(长片 ≤~400 根)
+  // 悬停预览线:时刻跟随指针(Concat 的 hover 轴)
+  function tlMove(e: MouseEvent) {
+    if (!scrollEl || !pm) return;
+    const rect = scrollEl.getBoundingClientRect();
+    const t = (e.clientX - rect.left + scrollEl.scrollLeft) / pxPerSec;
+    hoverT = Math.min(Math.max(t, 0), pm.duration);
+  }
+
+  function tlLeave() {
+    hoverT = null;
+  }
+
+  // 刻度尺 = 擦洗条(Concat):按下即 seek,拖动跟随
+  function onRulerDown(e: MouseEvent) {
+    if (!pm) return;
+    scrubbing = true;
+    onRulerClick(e);
+    const move = (ev: MouseEvent) => onRulerClick(ev);
+    const up = () => {
+      scrubbing = false;
+      window.removeEventListener("mousemove", move);
+      window.removeEventListener("mouseup", up);
+    };
+    window.addEventListener("mousemove", move);
+    window.addEventListener("mouseup", up);
+  }
+
+  // 刻度步长梯(Concat format.rs 梯子 + 90px 最小间距),只渲染可视窗
   const rulerTicks = $derived.by(() => {
     if (!pm) return [];
-    const steps = [0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 1200];
-    const fit = steps.find((s) => s * pxPerSec >= 72) ?? 2400;
-    const step = Math.max(fit, pm.duration / 400);
+    const steps = [0.1, 0.25, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 1800];
+    const step = steps.find((s) => s * pxPerSec >= 90) ?? 3600;
+    const first =
+      Math.max(0, Math.floor(tlView.left / pxPerSec / step) * step);
+    const last = Math.min(
+      pm.duration,
+      (tlView.left + tlView.w) / pxPerSec + step,
+    );
     const ticks: { x: number; label: string }[] = [];
-    for (let t = 0; t <= pm.duration + 1e-6; t += step) {
+    for (let t = first; t <= last + 1e-6; t += step) {
       ticks.push({ x: t * pxPerSec, label: fmtTick(t, step) });
     }
     return ticks;
   });
 
   function fmtTick(t: number, step: number): string {
-    if (step < 1) return `${t.toFixed(1)}s`;
-    const s = Math.round(t);
-    const m = Math.floor(s / 60);
-    return m > 0 ? `${m}:${String(s % 60).padStart(2, "0")}` : `${s}s`;
+    if (step < 1) return `${t.toFixed(2)}s`;
+    if (t < 60) return `${Math.round(t)}s`;
+    const m = Math.floor(t / 60);
+    const s = Math.round(t) % 60;
+    return `${m}:${String(s).padStart(2, "0")}`;
   }
 
   // 时间轴帧序列:高密度条优先(未就绪先用库 16 张),缩小时按密度抽稀渲染
@@ -1199,15 +1296,26 @@
                 {SPEEDS[speedIdx]}×
               </button>
               <span class="hint">
-                点击轨道落旗(M)· 拖旗挪位 · 滚轮缩放 · J/K/L 逐帧 · Delete 删旗 · Ctrl+Z 撤销 ·
+                滚轮平移 · Ctrl+滚轮缩放 · 拖刻度擦洗 · 点击轨道落旗(M)· J/K/L 逐帧 ·
                 Esc 返回
               </span>
               <span class="grow"></span>
-              <span class="badge dim mono">缩放 {Math.round((pxPerSec / 60) * 100)}%</span>
+              <button class="btn ghost icon-sm" onclick={zoomFit} title="适配全片">
+                <span class="bi">{@html iconSvg("maximize-2")}</span>
+              </button>
+              <button class="btn ghost icon-sm" onclick={() => zoomSteps(1 / 1.4)} title="缩小">
+                <span class="bi">{@html iconSvg("minus")}</span>
+              </button>
+              <button class="btn ghost icon-sm" onclick={() => zoomSteps(1.4)} title="放大">
+                <span class="bi">{@html iconSvg("plus")}</span>
+              </button>
+              <span class="badge dim mono"
+                >缩放 {pxPerSec < 10 ? pxPerSec.toFixed(1) : Math.round(pxPerSec)}px/s</span
+              >
             </div>
             <div class="tl-wrap" bind:this={scrollEl} onwheel={onWheel}>
-              <div class="tl-inner" style={`width:${pm.duration * pxPerSec}px`}>
-                <div class="ruler" bind:this={rulerEl} onclick={onRulerClick}>
+              <div class="tl-inner" style={`width:${pm.duration * pxPerSec}px`} onmousemove={tlMove} onmouseleave={tlLeave}>
+                <div class="ruler" bind:this={rulerEl} onmousedown={onRulerDown}>
                   {#each rulerTicks as tk (tk.x)}
                     <div class="tick" style={`left:${tk.x}px`}>{tk.label}</div>
                   {/each}
@@ -1217,7 +1325,6 @@
                   bind:this={trackEl}
                   style={`width:${pm.duration * pxPerSec}px`}
                   onclick={onTrackClick}
-                  onwheel={onWheel}
                 >
                   <div class="strip">
                     {#each tlFrames as f, i (i)}
@@ -1251,6 +1358,11 @@
                   {/each}
                 </div>
                 <div class="playhead" style={`left:${curTime * pxPerSec}px`}></div>
+                {#if hoverT != null && !scrubbing}
+                  <div class="hovline" style={`left:${hoverT * pxPerSec}px`}>
+                    <span class="hovchip mono">{hoverT.toFixed(3)}</span>
+                  </div>
+                {/if}
               </div>
             </div>
           </div>
@@ -2127,6 +2239,33 @@
     font-size: 10px;
     color: var(--muted-fg);
     pointer-events: none;
+    white-space: nowrap;
+  }
+
+  .ruler:active {
+    cursor: grabbing;
+  }
+
+  .hovline {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    border-left: 1px dashed rgba(255, 255, 255, 0.45);
+    pointer-events: none;
+    z-index: 3;
+  }
+
+  .hovchip {
+    position: absolute;
+    top: 2px;
+    left: 0;
+    transform: translateX(-50%);
+    background: var(--popover);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    padding: 1px 6px;
+    font-size: 10px;
+    color: var(--fg);
     white-space: nowrap;
   }
 
