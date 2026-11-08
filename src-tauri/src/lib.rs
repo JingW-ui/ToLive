@@ -10,7 +10,7 @@ use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 
 use tolive_core::db::{fnv1a_hex, tolive_home, Library, MediaRecord};
 use tolive_core::probes::{LumaProbe, SharpnessProbe};
@@ -661,6 +661,21 @@ fn now_secs() -> i64 {
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        // 窗口尺寸/最大化随关随记、启动即恢复(D25);不记位置,防换屏跑丢
+        .plugin(
+            tauri_plugin_window_state::Builder::default()
+                .with_state_flags(
+                    tauri_plugin_window_state::StateFlags::SIZE
+                        | tauri_plugin_window_state::StateFlags::MAXIMIZED,
+                )
+                .build(),
+        )
+        .setup(|app| {
+            if let Some(w) = app.get_webview_window("main") {
+                let _ = w.show();
+            }
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             scan_dir,
             generate_thumbs,

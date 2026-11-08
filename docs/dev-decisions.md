@@ -223,3 +223,12 @@ v2 包(单文件 GCamera,无填充 offset)在 vivo S15 相册仍 9/9 全静态�
 - **轨道高度自适应**:track = tlH − 60(88~320px),胶片条 cover 填充,不再写死 88。
 - **测试装置**:`app/src/mock.ts` + `?mock` 入口注入假 `__TAURI_INTERNALS__`(含 convertFileSrc——v2 会委托它,漏了会在渲染期炸),无素材即可全交互验证时间轴/transport/分隔条/播放头/换片;构建目标 es2021 不支持顶层 await,main.ts 改 then 链保证 mock 先于挂载。
 - 验证:mock 页实测 拖分隔条(持久化 ✓)、Ctrl+滚轮出 Fit ✓、播放头拖拽 seek ✓、轨道落旗 ✓、上下条换片 ✓、45min 片 0.3px/s 一屏总览 ✓;svelte-check 0 error / vite build / release clean 重链。
+
+## D25 · 窗口尺寸记忆(2026-11-08)
+
+用户要求以自己调好的窗口尺寸作为启动默认。采用官方 `tauri-plugin-window-state`:
+
+- **只记尺寸与最大化**(`StateFlags::SIZE | MAXIMIZED`),不记位置——防止换显示器/断投影后窗口恢复到屏外;状态文件 `%APPDATA%\com.tolive.app\.window-state.json`,关窗时写入、启动时恢复。
+- **消闪**:tauri.conf 窗口加 `"visible": false`,setup 里 `show()`——先按配置创建(隐藏)→ 插件恢复尺寸 → 再显示,首帧即目标尺寸。
+- 验证:WM_CLOSE 优雅退出写盘 → 重启 GetWindowRect 前后一致(1056×859 外框 = 1040×820 逻辑 + 边框/标题栏);taskkill /F 不走保存流程,验证必须优雅关闭。
+- 用户此后只需:调整窗口 → 正常关闭 → 之后每次启动即该尺寸(最大化状态同样记忆)。

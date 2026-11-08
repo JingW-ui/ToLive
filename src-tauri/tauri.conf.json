@@ -13,6 +13,7 @@
     "windows": [
       {
         "title": "ToLive",
+        "visible": false,
         "width": 1040,
         "height": 820,
         "minWidth": 880,
