@@ -164,6 +164,17 @@ progress {
   accent-color: var(--primary);
 }
 
+/* 键盘焦点环(Concat focus-ring):Tab 可见性 */
+:focus-visible {
+  outline: 1px solid rgba(255, 255, 255, 0.6);
+  outline-offset: 1px;
+}
+
+input:not([type="checkbox"]):focus-visible,
+select:focus-visible {
+  outline: none; /* 输入框以边框色反馈 */
+}
+
 /* —— 滚动条 —— */
 ::-webkit-scrollbar {
   width: 8px;

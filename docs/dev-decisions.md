@@ -197,3 +197,17 @@ v2 包(单文件 GCamera,无填充 offset)在 vivo S15 相册仍 9/9 全静态�
 - **刻度按可视窗渲染**(Concat first-tick 法):`scroll`/`resize` 同步 `{left,w}` 进状态,刻度从 `floor(scroll/step)` 起只画视口 ±1 屏(≤15 根),彻底摆脱"从 0 铺到片尾"的节点数与缩放梯上限;步长梯细化到 0.1s(90px 最小间距)。
 - 修复:track 与 tl-wrap 双重 onwheel 导致滚轮事件处理两次(平移两倍速)。
 - 验证:svelte-check 0 error / vite build;release 需 `cargo clean -p tolive-app --release` 再链(dist 变更不触发 shell 重建,重蹈 D16)。
+
+## D23 · A 组细节采用 Concat(2026-11-08)
+
+用户从 Concat 布局/交互评估清单中挑了 A 组 7 项:
+
+1. **拖时间码擦洗**:走带条时间码横向拖动 = 走带(240px/s),Concat 监视器 NumberField 手势。
+2. **快捷键单表**:`SC[]` 表驱动 `handleKey` 分发 + `scTitle()` 生成按钮 title + 提示条,三处同源永不漂移(Concat keymap.rs 模式);顺手补 **E = 导出本片旗标**,字母键全部排除 Ctrl/⌘/Alt(修掉 Ctrl+F 被劫持的旧行为)。
+3. **键帽原语**:提示条由纯文本改为 Kbd 键帽芯片 + 动作名(Concat kbd.slint 式底唇小键)。
+4. **Toast**:右下角瞬时通知(成功 3.2s / 警告错误 5.2s,点击关闭,最多同屏 4 条),素材就绪/导出完成/设置保存/恢复默认/画廊导出五处接线;日志仍全量记录。
+5. **分段控件**:播放速度 0.5/1/2× 由循环按钮改三段可见选择;设置页「张数策略」复选框改两段(固定 3 张/按长度递增)。
+6. **素材库搜索**:文件名即时过滤(快速页与精选列表共用 libQ),计数徽章显示 n/N,无匹配给提示。
+7. **键盘焦点环**:全局 `:focus-visible` 白色 outline(输入框除外,以边框反馈)。
+
+验证:svelte-check 0 error / vite build;release 按 D16 规程 clean 后重链。

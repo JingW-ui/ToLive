@@ -236,6 +236,22 @@
     log = [...log.slice(-999), { id: ++logSeq, t, msg, kind }];
   }
 
+  // —— Toast(D23,Concat 模式):瞬时反馈浮出,错误停留更久;重要事件仍同步进日志 ——
+  let toasts = $state<{ id: number; msg: string; kind: "ok" | "warn" | "err" }[]>([]);
+  let toastSeq = 0;
+
+  function notify(msg: string, kind: "ok" | "warn" | "err" = "ok") {
+    const id = ++toastSeq;
+    toasts = [...toasts.slice(-3), { id, msg, kind }];
+    setTimeout(() => {
+      toasts = toasts.filter((t) => t.id !== id);
+    }, kind === "ok" ? 3200 : 5200);
+  }
+
+  function dismissToast(id: number) {
+    toasts = toasts.filter((t) => t.id !== id);
+  }
+
   function clearLog() {
     log = [];
   }
@@ -348,6 +364,7 @@
     try {
       cards = await invoke<MediaCard[]>("scan_dir", { dir });
       appendLog(`素材库就绪:${cards.length} 个视频`, "ok");
+      notify(`素材库就绪 ${cards.length} 个视频`);
       // 后台补缩略条(D18):不阻塞扫描完成,更不阻塞导出
       invoke<number>("generate_thumbs", { dir })
         .then((n) => {
@@ -371,6 +388,10 @@
       report = await invoke<ExportReport>("export_quick");
       const kind = report.failed.length > 0 ? "warn" : "ok";
       appendLog(`导出完成:成功 ${report.ok} · 失败 ${report.failed.length}`, kind);
+      notify(
+        `导出完成:成功 ${report.ok} · 失败 ${report.failed.length}`,
+        kind === "ok" ? "ok" : "warn",
+      );
       for (const f of report.failed) appendLog(f, "err");
     } catch (e) {
       errMsg = String(e);
@@ -399,6 +420,7 @@
       saved = true;
       errMsg = "";
       appendLog("设置已保存,立即生效");
+      notify("设置已保存,立即生效");
     } catch (e) {
       errMsg = String(e);
       appendLog(String(e), "err");
@@ -411,6 +433,7 @@
       draft = { ...settings };
       saved = true;
       appendLog("已恢复出厂默认", "warn");
+      notify("已恢复出厂默认", "warn");
     } catch (e) {
       errMsg = String(e);
     }
@@ -757,54 +780,128 @@
     return frames;
   });
 
+  // 快捷键单表(D23,Concat keymap 模式):分发、按钮 title、提示条同源
+  interface ScEntry {
+    id: string;
+    label: string;
+    keys: string[];
+    test: (e: KeyboardEvent) => boolean;
+    run: (e: KeyboardEvent) => void;
+    prevent?: boolean;
+    hint?: boolean;
+  }
+
+  const plain = (e: KeyboardEvent) => !e.ctrlKey && !e.metaKey && !e.altKey;
+
+  const SC: ScEntry[] = [
+    {
+      id: "play", label: "播放/暂停", keys: ["Space"], prevent: true, hint: true,
+      test: (e) => e.key === " " && plain(e), run: () => togglePlay(),
+    },
+    {
+      id: "frame-prev", label: "上一帧", keys: ["J"],
+      test: (e) => (e.key === "j" || e.key === "J") && plain(e),
+      run: () => { videoEl?.pause(); seekTo(curTime - 1 / (pm?.fps || 24)); },
+    },
+    {
+      id: "pause", label: "暂停", keys: ["K"],
+      test: (e) => (e.key === "k" || e.key === "K") && plain(e),
+      run: () => videoEl?.pause(),
+    },
+    {
+      id: "frame-next", label: "下一帧", keys: ["L"],
+      test: (e) => (e.key === "l" || e.key === "L") && plain(e),
+      run: () => { videoEl?.pause(); seekTo(curTime + 1 / (pm?.fps || 24)); },
+    },
+    {
+      id: "flag", label: "落旗", keys: ["M"], hint: true,
+      test: (e) => e.key === "m" && !e.shiftKey && plain(e),
+      run: () => addFlagAt(curTime),
+    },
+    {
+      id: "junk", label: "标废/取消", keys: ["Shift", "M"],
+      test: (e) => e.key === "M" && plain(e),
+      run: () => selId && toggleJunk(selId),
+    },
+    {
+      id: "sharpest", label: "寻清晰帧", keys: ["F"], prevent: true,
+      test: (e) => (e.key === "f" || e.key === "F") && plain(e),
+      run: () => selId && doSharpest(selId),
+    },
+    {
+      id: "delete", label: "删除旗标", keys: ["Del"],
+      test: (e) => e.key === "Delete" || e.key === "Backspace",
+      run: () => selId && delFlag(selId),
+    },
+    {
+      id: "nudge", label: "微调旗标", keys: ["←", "→"], prevent: true,
+      test: (e) => (e.key === "ArrowLeft" || e.key === "ArrowRight") && !!selId,
+      run: (e) => nudgeSel((e.key === "ArrowRight" ? 1 : -1) * (e.altKey ? 0.5 : 0.1)),
+    },
+    {
+      id: "step", label: "逐帧走", keys: ["←", "→"], prevent: true,
+      test: (e) => (e.key === "ArrowLeft" || e.key === "ArrowRight") && !selId,
+      run: (e) => seekTo(curTime + (e.key === "ArrowRight" ? 1 : -1) / (pm?.fps || 24)),
+    },
+    {
+      id: "prev-media", label: "上一条", keys: ["PageUp"], prevent: true, hint: true,
+      test: (e) => e.key === "PageUp", run: () => goMedia(-1),
+    },
+    {
+      id: "next-media", label: "下一条", keys: ["PageDown"], prevent: true, hint: true,
+      test: (e) => e.key === "PageDown", run: () => goMedia(1),
+    },
+    {
+      id: "undo", label: "撤销", keys: ["Ctrl", "Z"], prevent: true,
+      test: (e) => e.key === "z" && (e.ctrlKey || e.metaKey), run: () => undoPicker(),
+    },
+    {
+      id: "redo", label: "重做", keys: ["Ctrl", "Y"], prevent: true,
+      test: (e) => e.key === "y" && (e.ctrlKey || e.metaKey), run: () => redoPicker(),
+    },
+    {
+      id: "export", label: "导出本片旗标", keys: ["E"], hint: true,
+      test: (e) => (e.key === "e" || e.key === "E") && plain(e),
+      run: () => openCurrentGallery(),
+    },
+    {
+      id: "back", label: "返回", keys: ["Esc"], hint: true,
+      test: (e) => e.key === "Escape", run: () => closePicker(),
+    },
+  ];
+
+  function scTitle(id: string): string {
+    const s = SC.find((x) => x.id === id);
+    return s ? `${s.label}(${s.keys.join("+")})` : "";
+  }
+
   function handleKey(e: KeyboardEvent) {
     if (view !== "picker" || !pm) return;
     const tag = (e.target as HTMLElement | null)?.tagName;
     if (tag === "INPUT" || tag === "TEXTAREA") return;
-    const fps = pm.fps || 24;
-    if (e.key === " ") {
-      e.preventDefault();
-      togglePlay();
-    } else if (e.key === "j" || e.key === "J") {
-      videoEl?.pause();
-      seekTo(curTime - 1 / fps);
-    } else if (e.key === "k" || e.key === "K") {
-      videoEl?.pause();
-    } else if (e.key === "l" || e.key === "L") {
-      videoEl?.pause();
-      seekTo(curTime + 1 / fps);
-    } else if (e.key === "m" && !e.shiftKey) {
-      addFlagAt(curTime);
-    } else if (e.key === "f" || e.key === "F") {
-      e.preventDefault();
-      if (selId) doSharpest(selId);
-    } else if (e.key === "M") {
-      if (selId) toggleJunk(selId);
-    } else if (e.key === "Delete" || e.key === "Backspace") {
-      if (selId) delFlag(selId);
-    } else if (e.key === "ArrowLeft") {
-      e.preventDefault();
-      if (selId) nudgeSel(e.altKey ? -0.5 : -0.1);
-      else seekTo(curTime - 1 / fps);
-    } else if (e.key === "ArrowRight") {
-      e.preventDefault();
-      if (selId) nudgeSel(e.altKey ? 0.5 : 0.1);
-      else seekTo(curTime + 1 / fps);
-    } else if (e.key === "PageUp") {
-      e.preventDefault();
-      goMedia(-1);
-    } else if (e.key === "PageDown") {
-      e.preventDefault();
-      goMedia(1);
-    } else if (e.key === "z" && (e.ctrlKey || e.metaKey)) {
-      e.preventDefault();
-      undoPicker();
-    } else if (e.key === "y" && (e.ctrlKey || e.metaKey)) {
-      e.preventDefault();
-      redoPicker();
-    } else if (e.key === "Escape") {
-      closePicker();
+    for (const s of SC) {
+      if (s.test(e)) {
+        if (s.prevent) e.preventDefault();
+        s.run(e);
+        return;
+      }
     }
+  }
+
+  // 拖时间码擦洗(Concat 监视器的 NumberField 手势):横向拖动 = 走带
+  function startTimeDrag(e: MouseEvent) {
+    if (!pm) return;
+    const startX = e.clientX;
+    const startT = curTime;
+    const move = (ev: MouseEvent) => {
+      seekTo(startT + (ev.clientX - startX) / 240);
+    };
+    const up = () => {
+      window.removeEventListener("mousemove", move);
+      window.removeEventListener("mouseup", up);
+    };
+    window.addEventListener("mousemove", move);
+    window.addEventListener("mouseup", up);
   }
 
   $effect(() => {
@@ -960,6 +1057,10 @@
       `画廊导出完成:成功 ${ok} · 失败 ${items.length - ok}`,
       items.length - ok > 0 ? "warn" : "ok",
     );
+    notify(
+      `画廊导出完成:成功 ${ok} · 失败 ${items.length - ok}`,
+      items.length - ok > 0 ? "warn" : "ok",
+    );
     galleryItems = galleryItems.filter((g) => !g.selected);
     galleryBusy = false;
   }
@@ -997,6 +1098,14 @@
   const flaggedMediaCount = $derived(
     Object.values(flagCounts).filter((n) => n > 0).length,
   );
+
+  // 素材库文件名过滤(D23)
+  let libQ = $state("");
+  const shownCards = $derived.by(() => {
+    const q = libQ.trim().toLowerCase();
+    if (!q) return cards;
+    return cards.filter((m) => m.filename.toLowerCase().includes(q));
+  });
 
   const pct = $derived(
     progress.total > 0 ? Math.round((progress.done / progress.total) * 100) : 0,
@@ -1089,15 +1198,20 @@
           {#if cards.length > 0}
             <div class="secthead">
               <span class="sectt">素材库</span>
-              <span class="badge">{cards.length}</span>
+              <span class="badge">{libQ ? `${shownCards.length}/${cards.length}` : cards.length}</span>
               <span class="grow"></span>
               {#if flaggedSum > 0}
                 <span class="hint">⚑ {flaggedSum} 个旗标 · 跨 {flaggedMediaCount} 个视频</span>
               {/if}
+              <input class="search" placeholder="搜索文件名…" bind:value={libQ} />
             </div>
-            <div class="grid">
-              {#each cards as m (m.path)}{@render mediaCard(m)}{/each}
-            </div>
+            {#if shownCards.length > 0}
+              <div class="grid">
+                {#each shownCards as m (m.path)}{@render mediaCard(m)}{/each}
+              </div>
+            {:else}
+              <div class="hint" style="margin:10px 2px">没有匹配「{libQ}」的文件。</div>
+            {/if}
           {:else if !scanning && settings?.srcDir}
             <div class="placeholder">
               <span class="ph-ico">{@html iconSvg("folder-open")}</span>
@@ -1159,14 +1273,14 @@
       {#if pickerOpen && pm}
         <div class="picker">
           <header class="bar">
-            <button class="btn ghost icon" onclick={closePicker} title="返回(Esc)">
+            <button class="btn ghost icon" onclick={closePicker} title={scTitle("back")}>
               <span class="bi">{@html iconSvg("chevron-left")}</span>
             </button>
             <button
               class="btn ghost icon"
               onclick={() => goMedia(-1)}
               disabled={cards.length < 2}
-              title="上一条(PageUp)"
+              title={scTitle("prev-media")}
             >
               <span class="bi">{@html iconSvg("skip-back")}</span>
             </button>
@@ -1174,7 +1288,7 @@
               class="btn ghost icon"
               onclick={() => goMedia(1)}
               disabled={cards.length < 2}
-              title="下一条(PageDown)"
+              title={scTitle("next-media")}
             >
               <span class="bi">{@html iconSvg("skip-fwd")}</span>
             </button>
@@ -1188,7 +1302,7 @@
               class="btn ghost icon"
               onclick={undoPicker}
               disabled={!undoStack.length}
-              title="撤销(Ctrl+Z)"
+              title={scTitle("undo")}
             >
               <span class="bi">{@html iconSvg("undo-2")}</span>
             </button>
@@ -1196,7 +1310,7 @@
               class="btn ghost icon"
               onclick={redoPicker}
               disabled={!redoStack.length}
-              title="重做(Ctrl+Y)"
+              title={scTitle("redo")}
             >
               <span class="bi">{@html iconSvg("redo-2")}</span>
             </button>
@@ -1204,10 +1318,15 @@
               class="btn outline"
               onclick={() => selId && doSharpest(selId)}
               disabled={!selId}
+              title={scTitle("sharpest")}
             >
               <span class="bi">{@html iconSvg("zap")}</span>寻清晰帧
             </button>
-            <button class="btn primary" onclick={openCurrentGallery}>
+            <button
+              class="btn primary"
+              onclick={openCurrentGallery}
+              title={scTitle("export")}
+            >
               导出本片旗标({flags.filter((f) => !f.marked_junk).length})
             </button>
           </header>
@@ -1282,22 +1401,37 @@
           </div>
           <div class="tlzone">
             <div class="tbar">
-              <button class="btn ghost icon-sm" onclick={togglePlay} title="播放/暂停(Space)">
+              <button
+                class="btn ghost icon-sm"
+                onclick={togglePlay}
+                title={scTitle("play")}
+              >
                 <span class="bi">{@html iconSvg(playing ? "pause" : "play")}</span>
               </button>
-              <span class="ttime mono">
+              <span
+                class="ttime mono"
+                onmousedown={startTimeDrag}
+                title="拖动擦洗时间"
+              >
                 {curTime.toFixed(3)} / {pm.duration.toFixed(3)}s
               </span>
-              <button
-                class="btn ghost sm mono"
-                onclick={() => (speedIdx = (speedIdx + 1) % SPEEDS.length)}
-                title="播放速度"
-              >
-                {SPEEDS[speedIdx]}×
-              </button>
-              <span class="hint">
-                滚轮平移 · Ctrl+滚轮缩放 · 拖刻度擦洗 · 点击轨道落旗(M)· J/K/L 逐帧 ·
-                Esc 返回
+              <div class="seg seg-sm" role="group" aria-label="播放速度">
+                {#each SPEEDS as s, i (s)}
+                  <button
+                    class="seg-item"
+                    class:on={speedIdx === i}
+                    onclick={() => (speedIdx = i)}
+                  >
+                    {s}×
+                  </button>
+                {/each}
+              </div>
+              <span class="hints">
+                {#each SC.filter((s) => s.hint) as s (s.id)}
+                  <span class="hint-item">
+                    {#each s.keys as k (k)}<span class="kbd">{k}</span>{/each}{s.label}
+                  </span>
+                {/each}
               </span>
               <span class="grow"></span>
               <button class="btn ghost icon-sm" onclick={zoomFit} title="适配全片">
@@ -1372,12 +1506,20 @@
           <header class="bar"><h1>人工精选</h1></header>
           <div class="page-body">
             {#if cards.length > 0}
-              <div class="hint" style="margin:0 0 12px">
-                与快速模式共用源目录:{settings?.srcDir}——点「精选」进入时间轴打点。
+              <div class="libbar">
+                <span class="hint" style="margin:0">
+                  与快速模式共用源目录:{settings?.srcDir}——点卡片进入时间轴打点。
+                </span>
+                <span class="grow"></span>
+                <input class="search" placeholder="搜索文件名…" bind:value={libQ} />
               </div>
-              <div class="grid">
-                {#each cards as m (m.path)}{@render mediaCard(m)}{/each}
-              </div>
+              {#if shownCards.length > 0}
+                <div class="grid">
+                  {#each shownCards as m (m.path)}{@render mediaCard(m)}{/each}
+                </div>
+              {:else}
+                <div class="hint" style="margin:10px 2px">没有匹配「{libQ}」的文件。</div>
+              {/if}
             {:else}
               <div class="placeholder">
                 <span class="ph-ico">{@html iconSvg("crosshair")}</span>
@@ -1572,9 +1714,22 @@
                 </div>
                 <div class="row">
                   <label>张数策略</label>
-                  <label class="inline">
-                    <input type="checkbox" bind:checked={draft.byLength} />按长度递增
-                  </label>
+                  <div class="seg" role="group" aria-label="张数策略">
+                    <button
+                      class="seg-item"
+                      class:on={!draft.byLength}
+                      onclick={() => draft!.byLength = false}
+                    >
+                      固定 3 张
+                    </button>
+                    <button
+                      class="seg-item"
+                      class:on={draft.byLength}
+                      onclick={() => draft!.byLength = true}
+                    >
+                      按长度递增
+                    </button>
+                  </div>
                   {#if draft.byLength}
                     <span>封顶</span>
                     <select bind:value={draft.maxN}>
@@ -1632,6 +1787,18 @@
           进入精选
         </button>
         <button class="ctx-item" onclick={ctxOpenFolder}>打开所在文件夹</button>
+      </div>
+    {/if}
+
+    {#if toasts.length > 0}
+      <div class="toasts">
+        {#each toasts as t (t.id)}
+          <button class="toast {t.kind}" onclick={() => dismissToast(t.id)}>
+            <span class="bi">
+              {@html iconSvg(t.kind === "ok" ? "check" : "triangle-alert")}
+            </span>{t.msg}
+          </button>
+        {/each}
       </div>
     {/if}
   </main>
@@ -1878,6 +2045,137 @@
     gap: 6px;
     font-size: 12px;
     color: var(--muted-fg);
+  }
+
+  /* —— 键帽提示(Concat Kbd 原语)—— */
+  .hints {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    overflow: hidden;
+  }
+
+  .hint-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 11px;
+    color: var(--muted-fg);
+    white-space: nowrap;
+    flex: none;
+  }
+
+  .kbd {
+    display: inline-flex;
+    align-items: center;
+    height: 16px;
+    padding: 0 5px;
+    border: 1px solid rgba(255, 255, 255, 0.22);
+    border-bottom-width: 2px;
+    border-radius: 4px;
+    background: rgba(255, 255, 255, 0.05);
+    font-family: Consolas, monospace;
+    font-size: 10px;
+    color: rgba(255, 255, 255, 0.8);
+  }
+
+  /* —— 分段控件(Concat SegmentedControl)—— */
+  .seg {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 2px;
+    background: rgba(255, 255, 255, 0.05);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    flex: none;
+  }
+
+  .seg-item {
+    height: 22px;
+    padding: 0 10px;
+    border-radius: 4px;
+    font-size: 12px;
+    color: var(--muted-fg);
+    white-space: nowrap;
+  }
+
+  .seg-item:hover:not(.on) {
+    color: var(--fg);
+  }
+
+  .seg-item.on {
+    background: var(--secondary);
+    color: var(--fg);
+  }
+
+  .seg-sm .seg-item {
+    height: 18px;
+    padding: 0 7px;
+    font-size: 11px;
+    font-family: Consolas, monospace;
+  }
+
+  /* —— Toast(右下瞬时通知)—— */
+  .toasts {
+    position: fixed;
+    right: 16px;
+    bottom: 64px;
+    z-index: 200;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 8px;
+  }
+
+  .toast {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    max-width: 420px;
+    background: var(--popover);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    padding: 8px 14px;
+    font-size: 13px;
+    color: var(--fg);
+    text-align: left;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+    animation: toast-in 0.18s ease;
+  }
+
+  .toast.warn {
+    border-color: rgba(255, 255, 255, 0.28);
+  }
+
+  .toast.err {
+    border-color: rgba(255, 255, 255, 0.4);
+    font-weight: 600;
+  }
+
+  @keyframes toast-in {
+    from {
+      opacity: 0;
+      transform: translateY(6px);
+    }
+  }
+
+  /* —— 素材库搜索 —— */
+  .search {
+    width: 200px;
+    height: 26px;
+    padding: 0 8px;
+    font-size: 12px;
+    flex: none;
+  }
+
+  .libbar {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin: 0 0 12px;
   }
 
   .notice {
@@ -2209,6 +2507,8 @@
     font-size: 12px;
     color: rgba(255, 255, 255, 0.85);
     flex: none;
+    cursor: ew-resize;
+    user-select: none;
   }
 
   .tl-wrap {
