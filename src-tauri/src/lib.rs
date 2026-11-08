@@ -321,7 +321,7 @@ async fn generate_thumbs(app: AppHandle, dir: String) -> Result<usize, String> {
             jobs.chunks(chunk).for_each(|job_chunk| {
                 s.spawn(move || {
                     for j in job_chunk {
-                        let res = extract_filmstrip(&j.source, j.count, &j.root, j.duration);
+                        let res = extract_filmstrip(&j.source, j.count, &j.root, j.duration, false);
                         let d = done_ref.fetch_add(1, Ordering::Relaxed) + 1;
                         let _ = app_ref.emit(
                             "scan-progress",
@@ -361,6 +361,41 @@ async fn generate_thumbs(app: AppHandle, dir: String) -> Result<usize, String> {
     })
     .await
     .map_err(|e| format!("缩略线程失败:{e}"))?
+}
+
+/// 精选页高密度时间轴条(D21):间隔 ≥2s、总数 ≤240 帧,缓存 thumbs/<key>/tl/。
+/// 与库卡片胶片条(≤16 张)分开;只解码关键帧,45 分钟长片也能秒级出图。
+#[tauri::command]
+async fn gen_tl_strip(src: String, duration: f64) -> Result<Vec<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if duration <= 0.0 {
+            return Err("时长非法".into());
+        }
+        let main = PathBuf::from(&src);
+        let source = find_lrf(&main).unwrap_or_else(|| main.clone());
+        // 缓存键与 generate_thumbs 同源:主文件 path|size|mtime
+        let size = std::fs::metadata(&main).map(|m| m.len()).unwrap_or(0);
+        let key = fnv1a_hex(&format!(
+            "{}|{}|{}",
+            main.to_string_lossy(),
+            size,
+            mtime_secs(&main)
+        ));
+        let dir = tolive_home().join("thumbs").join(key).join("tl");
+        let step = ((duration / 240.0).ceil() as i64).max(2);
+        let count = ((duration / step as f64).ceil() as usize).clamp(4, 240);
+        let cached = list_thumb_files(&dir);
+        if cached.len() + 2 >= count {
+            return Ok(cached);
+        }
+        let paths = extract_filmstrip(&source, count, &dir, duration, true)?;
+        Ok(paths
+            .iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect())
+    })
+    .await
+    .map_err(|e| format!("时间轴条线程失败:{e}"))?
 }
 
 #[tauri::command]
@@ -629,6 +664,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             scan_dir,
             generate_thumbs,
+            gen_tl_strip,
             export_quick,
             recent_exports,
             get_settings,

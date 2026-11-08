@@ -148,22 +148,24 @@ pub fn extract_cover(src: &Path, center: f64) -> Result<Vec<u8>, String> {
 }
 
 /// 胶片条抽帧:fps 滤镜等间隔取 count 帧,单次 ffmpeg 进程、mjpeg 管道输出。
-/// 调用方决定帧源(LRF 代理优先,无代理用正片——D14)。
+/// skipkey=true 只解码关键帧(-skip_frame nokey,长视频快一个数量级;帧时刻误差 ≤GOP≈1s),
+/// 供精选页高密度时间轴条用;库卡片胶片条保持全帧精确。帧源由调用方决定(LRF 优先,D14)。
 pub fn extract_filmstrip(
     src: &Path,
     count: usize,
     out_dir: &Path,
     duration: f64,
+    skipkey: bool,
 ) -> Result<Vec<PathBuf>, String> {
     if duration <= 0.0 || count == 0 {
         return Err("时长或张数非法".into());
     }
-    let out = command("ffmpeg")
-        .args([
-            "-v",
-            "error",
-            "-i",
-        ])
+    let mut cmd = command("ffmpeg");
+    if skipkey {
+        cmd.arg("-skip_frame").arg("nokey");
+    }
+    let out = cmd
+        .args(["-v", "error", "-i"])
         .arg(src)
         .args(["-vf", &format!("fps={count}/{duration:.6}"), "-frames:v", &count.to_string(), "-f", "mjpeg", "pipe:1"])
         .output()

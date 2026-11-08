@@ -75,6 +75,7 @@
     fps: number;
     lrfPath: string | null;
     thumbs: string[];
+    tlThumbs?: string[];
   }
   interface GalleryItem {
     src: string;
@@ -111,9 +112,17 @@
   let playing = $state(false);
   let videoEl = $state<HTMLVideoElement | null>(null);
   let trackEl = $state<HTMLDivElement | null>(null);
+  let scrollEl = $state<HTMLDivElement | null>(null);
+  let rulerEl = $state<HTMLDivElement | null>(null);
   let undoStack: Flag[][] = [];
   let redoStack: Flag[][] = [];
   let saveTimer: ReturnType<typeof setTimeout> | null = null;
+  const SPEEDS = [0.5, 1, 2];
+  let speedIdx = $state(1);
+
+  $effect(() => {
+    if (videoEl) videoEl.playbackRate = SPEEDS[speedIdx];
+  });
 
   // —— 画廊(Screen C,M4)——
   let galleryItems = $state<GalleryItem[]>([]);
@@ -169,6 +178,10 @@
       '<line x1="21" x2="14" y1="4" y2="4"/><line x1="10" x2="3" y1="4" y2="4"/><line x1="21" x2="12" y1="12" y2="12"/><line x1="8" x2="3" y1="12" y2="12"/><line x1="21" x2="16" y1="20" y2="20"/><line x1="12" x2="3" y1="20" y2="20"/><line x1="14" x2="14" y1="2" y2="6"/><line x1="8" x2="8" y1="10" y2="14"/><line x1="16" x2="16" y1="18" y2="22"/>',
     flag: '<path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"/><line x1="4" x2="4" y1="22" y2="15"/>',
     "chevron-left": '<path d="m15 18-6-6 6-6"/>',
+    "skip-back":
+      '<polygon points="19 20 9 12 19 4 19 20"/><line x1="5" x2="5" y1="19" y2="5"/>',
+    "skip-fwd":
+      '<polygon points="5 4 15 12 5 20 5 4"/><line x1="19" x2="19" y1="5" y2="19"/>',
     "undo-2":
       '<path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5v0a5.5 5.5 0 0 1-5.5 5.5H11"/>',
     "redo-2":
@@ -408,14 +421,37 @@
       redoStack = [];
       curTime = 0;
       playing = false;
-      pxPerSec = Math.max(40, Math.min(600, 900 / Math.max(pm.duration, 0.1)));
+      pxPerSec = Math.max(8, Math.min(600, 900 / Math.max(pm.duration, 0.1)));
       pickerOpen = true;
       view = "picker";
       appendLog(`进入精选:${m.filename}(已有旗标 ${flags.length})`);
+      // 高密度时间轴条(D21):后台抽取,好了就地替换;失败不提示性打断
+      invoke<string[]>("gen_tl_strip", { src: m.path, duration: probe.duration })
+        .then((paths) => {
+          if (pm && pm.path === m.path) pm = { ...pm, tlThumbs: paths };
+        })
+        .catch((e) => appendLog(`时间轴条:${e}`, "warn"));
     } catch (e) {
       errMsg = String(e);
       appendLog(String(e), "err");
     }
+  }
+
+  const mediaIdx = $derived(
+    pm ? cards.findIndex((c) => c.path === pm!.path) : -1,
+  );
+
+  // 上/下一条(D21):先落盘当前旗标,再无缝换片
+  async function goMedia(delta: number) {
+    if (!pm || cards.length < 2) return;
+    if (saveTimer) {
+      clearTimeout(saveTimer);
+      saveTimer = null;
+    }
+    invoke("save_flags", { src: pm.path, flags }).catch(() => {});
+    const i = cards.findIndex((c) => c.path === pm!.path);
+    const next = cards[(i + delta + cards.length) % cards.length];
+    if (next) await openPicker(next);
   }
 
   function closePicker() {
@@ -519,12 +555,29 @@
     const c = Math.min(Math.max(t, 0), T);
     curTime = c;
     if (videoEl) videoEl.currentTime = c;
+    followPlayhead();
+  }
+
+  // 播放头越出视口时,让时间轴跟随滚动(D21)
+  function followPlayhead() {
+    const el = scrollEl;
+    if (!el || !pm) return;
+    const x = curTime * pxPerSec;
+    if (x < el.scrollLeft + 60 || x > el.scrollLeft + el.clientWidth - 60) {
+      el.scrollLeft = Math.max(0, x - el.clientWidth / 2);
+    }
   }
 
   function togglePlay() {
     if (!videoEl) return;
     if (videoEl.paused) videoEl.play().catch(() => {});
     else videoEl.pause();
+  }
+
+  function onRulerClick(e: MouseEvent) {
+    if (!rulerEl || !pm) return;
+    const rect = rulerEl.getBoundingClientRect();
+    seekTo((e.clientX - rect.left) / pxPerSec);
   }
 
   function onTrackClick(e: MouseEvent) {
@@ -557,11 +610,55 @@
     window.addEventListener("mouseup", up);
   }
 
+  // 滚轮 = 平移;Ctrl/⌘+滚轮 = 以光标为锚缩放(D21)
   function onWheel(e: WheelEvent) {
-    if (!pm) return;
+    if (!pm || !scrollEl) return;
     e.preventDefault();
-    pxPerSec = Math.min(600, Math.max(8, pxPerSec * (e.deltaY < 0 ? 1.2 : 1 / 1.2)));
+    if (e.ctrlKey || e.metaKey) {
+      const rect = scrollEl.getBoundingClientRect();
+      const mx = e.clientX - rect.left;
+      const t = (scrollEl.scrollLeft + mx) / pxPerSec;
+      pxPerSec = Math.min(600, Math.max(8, pxPerSec * (e.deltaY < 0 ? 1.2 : 1 / 1.2)));
+      requestAnimationFrame(() => {
+        if (scrollEl) scrollEl.scrollLeft = Math.max(0, t * pxPerSec - mx);
+      });
+    } else {
+      scrollEl.scrollLeft += e.deltaY + e.deltaX;
+    }
   }
+
+  // 刻度尺:步长自适应缩放,并限制 DOM 节点数(长片 ≤~400 根)
+  const rulerTicks = $derived.by(() => {
+    if (!pm) return [];
+    const steps = [0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 1200];
+    const fit = steps.find((s) => s * pxPerSec >= 72) ?? 2400;
+    const step = Math.max(fit, pm.duration / 400);
+    const ticks: { x: number; label: string }[] = [];
+    for (let t = 0; t <= pm.duration + 1e-6; t += step) {
+      ticks.push({ x: t * pxPerSec, label: fmtTick(t, step) });
+    }
+    return ticks;
+  });
+
+  function fmtTick(t: number, step: number): string {
+    if (step < 1) return `${t.toFixed(1)}s`;
+    const s = Math.round(t);
+    const m = Math.floor(s / 60);
+    return m > 0 ? `${m}:${String(s % 60).padStart(2, "0")}` : `${s}s`;
+  }
+
+  // 时间轴帧序列:高密度条优先(未就绪先用库 16 张),缩小时按密度抽稀渲染
+  const tlFrames = $derived.by(() => {
+    const list = pm?.tlThumbs?.length ? pm.tlThumbs : (pm?.thumbs ?? []);
+    if (!pm || !list.length) return [] as { src: string; w: number }[];
+    const span = pm.duration / list.length;
+    const k = Math.max(1, Math.round((span * pxPerSec) / 140));
+    const frames: { src: string; w: number }[] = [];
+    for (let i = 0; i < list.length; i += k) {
+      frames.push({ src: convertFileSrc(list[i]), w: span * pxPerSec * k });
+    }
+    return frames;
+  });
 
   function handleKey(e: KeyboardEvent) {
     if (view !== "picker" || !pm) return;
@@ -588,12 +685,20 @@
       if (selId) toggleJunk(selId);
     } else if (e.key === "Delete" || e.key === "Backspace") {
       if (selId) delFlag(selId);
-    } else if (e.key === "ArrowLeft" && selId) {
+    } else if (e.key === "ArrowLeft") {
       e.preventDefault();
-      nudgeSel(e.altKey ? -0.5 : -0.1);
-    } else if (e.key === "ArrowRight" && selId) {
+      if (selId) nudgeSel(e.altKey ? -0.5 : -0.1);
+      else seekTo(curTime - 1 / fps);
+    } else if (e.key === "ArrowRight") {
       e.preventDefault();
-      nudgeSel(e.altKey ? 0.5 : 0.1);
+      if (selId) nudgeSel(e.altKey ? 0.5 : 0.1);
+      else seekTo(curTime + 1 / fps);
+    } else if (e.key === "PageUp") {
+      e.preventDefault();
+      goMedia(-1);
+    } else if (e.key === "PageDown") {
+      e.preventDefault();
+      goMedia(1);
     } else if (e.key === "z" && (e.ctrlKey || e.metaKey)) {
       e.preventDefault();
       undoPicker();
@@ -617,6 +722,7 @@
     let raf = 0;
     const tick = () => {
       if (videoEl) curTime = videoEl.currentTime;
+      followPlayhead();
       raf = requestAnimationFrame(tick);
     };
     raf = requestAnimationFrame(tick);
@@ -810,7 +916,14 @@
 
 <div class="shell">
   {#snippet mediaCard(m: MediaCard)}
-    <div class="filmcard" oncontextmenu={(e) => openCtx(e, m)}>
+    <div
+      class="filmcard"
+      role="button"
+      tabindex="0"
+      onclick={() => openPicker(m)}
+      onkeydown={(e) => e.key === "Enter" && openPicker(m)}
+      oncontextmenu={(e) => openCtx(e, m)}
+    >
       <div class="strip">
         {#each m.thumbs as t (t)}
           <img src={convertFileSrc(t)} loading="lazy" alt="" draggable="false" />
@@ -821,7 +934,6 @@
         {#if flagCounts[m.path]}<span class="badge flag">⚑{flagCounts[m.path]}</span>{/if}
         <span class="badge">{m.duration.toFixed(1)}s</span>
         {#if m.lrf}<span class="badge dim">LRF</span>{/if}
-        <button class="btn sm ghost" onclick={() => openPicker(m)}>精选</button>
       </div>
     </div>
   {/snippet}
@@ -953,6 +1065,23 @@
             <button class="btn ghost icon" onclick={closePicker} title="返回(Esc)">
               <span class="bi">{@html iconSvg("chevron-left")}</span>
             </button>
+            <button
+              class="btn ghost icon"
+              onclick={() => goMedia(-1)}
+              disabled={cards.length < 2}
+              title="上一条(PageUp)"
+            >
+              <span class="bi">{@html iconSvg("skip-back")}</span>
+            </button>
+            <button
+              class="btn ghost icon"
+              onclick={() => goMedia(1)}
+              disabled={cards.length < 2}
+              title="下一条(PageDown)"
+            >
+              <span class="bi">{@html iconSvg("skip-fwd")}</span>
+            </button>
+            <span class="badge mono" title="素材位置">{mediaIdx + 1} / {cards.length}</span>
             <h1 class="phtitle">{pm.filename}</h1>
             <span class="badge">{pm.duration.toFixed(1)}s</span>
             <span class="badge dim mono">{pm.fps.toFixed(2)}fps</span>
@@ -1062,6 +1191,13 @@
               <span class="ttime mono">
                 {curTime.toFixed(3)} / {pm.duration.toFixed(3)}s
               </span>
+              <button
+                class="btn ghost sm mono"
+                onclick={() => (speedIdx = (speedIdx + 1) % SPEEDS.length)}
+                title="播放速度"
+              >
+                {SPEEDS[speedIdx]}×
+              </button>
               <span class="hint">
                 点击轨道落旗(M)· 拖旗挪位 · 滚轮缩放 · J/K/L 逐帧 · Delete 删旗 · Ctrl+Z 撤销 ·
                 Esc 返回
@@ -1069,49 +1205,51 @@
               <span class="grow"></span>
               <span class="badge dim mono">缩放 {Math.round((pxPerSec / 60) * 100)}%</span>
             </div>
-            <div class="tl-wrap">
-              <div
-                class="track"
-                bind:this={trackEl}
-                style={`width:${pm.duration * pxPerSec}px`}
-                onclick={onTrackClick}
-                onwheel={onWheel}
-              >
-                <div class="strip">
-                  {#each pm.thumbs as t, i (i)}
-                    <img
-                      src={convertFileSrc(t)}
-                      style={`width:${(pm.duration / pm.thumbs.length) * pxPerSec}px`}
-                      alt=""
-                      draggable="false"
-                    />
+            <div class="tl-wrap" bind:this={scrollEl} onwheel={onWheel}>
+              <div class="tl-inner" style={`width:${pm.duration * pxPerSec}px`}>
+                <div class="ruler" bind:this={rulerEl} onclick={onRulerClick}>
+                  {#each rulerTicks as tk (tk.x)}
+                    <div class="tick" style={`left:${tk.x}px`}>{tk.label}</div>
                   {/each}
                 </div>
-                {#each flags as f (f.id)}
-                  <div
-                    class="twin"
-                    class:sel={selId === f.id}
-                    class:junk={f.marked_junk}
-                    style={`left:${f.start_t * pxPerSec}px;width:${Math.max((f.end_t - f.start_t) * pxPerSec, 2)}px`}
-                  ></div>
-                {/each}
-                {#each flags as f (f.id)}
-                  <div
-                    class="flagmark"
-                    class:sel={selId === f.id}
-                    class:junk={f.marked_junk}
-                    style={`left:${f.center_t * pxPerSec}px`}
-                    onmousedown={(e) => startDrag(e, f.id)}
-                    onclick={(e) => {
-                      e.stopPropagation();
-                      selId = f.id;
-                      seekTo(f.center_t);
-                    }}
-                    title={f.center_t.toFixed(3)}
-                  >
-                    <span class="bi">{@html iconSvg("flag")}</span>
+                <div
+                  class="track"
+                  bind:this={trackEl}
+                  style={`width:${pm.duration * pxPerSec}px`}
+                  onclick={onTrackClick}
+                  onwheel={onWheel}
+                >
+                  <div class="strip">
+                    {#each tlFrames as f, i (i)}
+                      <img src={f.src} style={`width:${f.w}px`} alt="" draggable="false" />
+                    {/each}
                   </div>
-                {/each}
+                  {#each flags as f (f.id)}
+                    <div
+                      class="twin"
+                      class:sel={selId === f.id}
+                      class:junk={f.marked_junk}
+                      style={`left:${f.start_t * pxPerSec}px;width:${Math.max((f.end_t - f.start_t) * pxPerSec, 2)}px`}
+                    ></div>
+                  {/each}
+                  {#each flags as f (f.id)}
+                    <div
+                      class="flagmark"
+                      class:sel={selId === f.id}
+                      class:junk={f.marked_junk}
+                      style={`left:${f.center_t * pxPerSec}px`}
+                      onmousedown={(e) => startDrag(e, f.id)}
+                      onclick={(e) => {
+                        e.stopPropagation();
+                        selId = f.id;
+                        seekTo(f.center_t);
+                      }}
+                      title={f.center_t.toFixed(3)}
+                    >
+                      <span class="bi">{@html iconSvg("flag")}</span>
+                    </div>
+                  {/each}
+                </div>
                 <div class="playhead" style={`left:${curTime * pxPerSec}px`}></div>
               </div>
             </div>
@@ -1711,6 +1849,7 @@
     border-radius: var(--radius);
     overflow: hidden;
     transition: border-color 0.12s;
+    cursor: pointer;
   }
 
   .filmcard:hover {
@@ -1963,6 +2102,32 @@
   .tl-wrap {
     overflow-x: auto;
     overflow-y: hidden;
+  }
+
+  .tl-inner {
+    position: relative;
+  }
+
+  .ruler {
+    position: relative;
+    height: 22px;
+    border-bottom: 1px solid var(--border);
+    background: var(--bg);
+    cursor: pointer;
+    user-select: none;
+  }
+
+  .tick {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    border-left: 1px solid rgba(255, 255, 255, 0.16);
+    padding: 5px 0 0 4px;
+    font-family: Consolas, monospace;
+    font-size: 10px;
+    color: var(--muted-fg);
+    pointer-events: none;
+    white-space: nowrap;
   }
 
   .track {
