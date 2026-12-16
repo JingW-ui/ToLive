@@ -20,3 +20,13 @@ tauri-plugin-dialog = "2"
 tauri-plugin-window-state = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# 局域网发送(D39):ws 服务端 + QR + 网卡枚举
+axum = { version = "0.8", features = ["ws"] }
+tokio = { version = "1", features = ["net", "io-util", "macros", "rt", "sync", "time"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+qrcode = "0.14"
+local-ip-address = "0.6"
+
+[dev-dependencies]
+# lan.rs 冒烟测试:模拟手机端 ws 客户端
+tokio-tungstenite = "0.24"

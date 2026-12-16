@@ -355,3 +355,30 @@ fn find_sharpest_off_does_not_probe() {
     let out = pick(&media(9.0), &params, &mut XorShift64::new(1), &mut probes);
     assert_eq!(picked(&out).0.len(), 3); // 不 panic 即通过
 }
+
+#[test]
+fn cliplet_count_matches_pick() {
+    // D26:导出端零探测预知总数,口径必须与 pick() 逐字一致
+    use tolive_core::quick_pick::cliplet_count;
+    let cases: Vec<(f64, CountMode, f64)> = vec![
+        (2.9, CountMode::Fixed3, 3.0),                  // SkippedTooShort → 0
+        (3.0, CountMode::Fixed3, 3.0),                  // 退化 1 张
+        (8.9, CountMode::Fixed3, 3.0),                  // T < 3W → 1
+        (9.0, CountMode::Fixed3, 3.0),                  // T = 3W → 3
+        (120.0, CountMode::Fixed3, 3.0),                // → 3
+        (2.9, CountMode::ByLength { max_n: 5 }, 3.0),   // → 0
+        (10.0, CountMode::ByLength { max_n: 5 }, 3.0),  // 恒 1
+        (10.1, CountMode::ByLength { max_n: 5 }, 3.0),  // ceil(0.84) = 1
+        (60.0, CountMode::ByLength { max_n: 5 }, 3.0),  // ceil(5) = 5(§14.1)
+        (144.0, CountMode::ByLength { max_n: 5 }, 3.0), // ceil(12) 封顶 5
+    ];
+    for (t, mode, win) in cases {
+        let params = QuickParams { window_w: win, jitter: 0.0, mode, ..QuickParams::default() };
+        let out = pick(&media(t), &params, &mut XorShift64::new(1), &mut Probes::none());
+        let n = match out {
+            PickOutcome::Picked { cliplets, .. } => cliplets.len(),
+            PickOutcome::SkippedTooShort => 0,
+        };
+        assert_eq!(cliplet_count(mode, win, t), n, "t={t} mode={mode:?}");
+    }
+}

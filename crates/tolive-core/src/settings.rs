@@ -28,6 +28,16 @@ pub struct Settings {
     pub skip_black: bool,
     /// 寻最清晰帧(PRD §6.4,出厂默认开)
     pub find_sharpest: bool,
+    /// 扫描包含子目录(D28:SD 卡整盘拷贝常见 DJI/100MEDIA 结构;出厂默认开)
+    pub recursive_scan: bool,
+    /// FFmpeg 工具链目录(D29);空 = 自动(环境变量 → PATH → 程序目录)
+    pub ffmpeg_dir: String,
+    /// 局域网发送端口(D39),默认 47123,固定端口让 Windows 防火墙规则只弹一次
+    pub lan_port: u16,
+    /// 局域网配对 token(D39);空 = 首次 load() 时生成并写盘,QR 与手机记忆共用
+    pub lan_token: String,
+    /// 导出完成后自动发送到已连接手机(D39),出厂默认关
+    pub auto_send: bool,
 }
 
 impl Default for Settings {
@@ -41,6 +51,11 @@ impl Default for Settings {
             max_n: 8,
             skip_black: true,
             find_sharpest: true,
+            recursive_scan: true,
+            ffmpeg_dir: String::new(),
+            lan_port: 47123,
+            lan_token: String::new(),
+            auto_send: false,
         }
     }
 }
@@ -53,14 +68,30 @@ impl Settings {
         }
         self.jitter = self.jitter.clamp(0.0, 1.5);
         self.max_n = self.max_n.clamp(3, 12);
+        // 端口收敛到非特权区间,防手改配置把服务弄挂
+        if self.lan_port < 1024 {
+            self.lan_port = 47123;
+        }
     }
 
     fn path() -> PathBuf {
         tolive_home().join("settings.json")
     }
 
+    /// 重置配对 token(用户主动换手机/怀疑泄露时)
+    pub fn reset_token(&mut self) {
+        self.lan_token = generate_token();
+        self.save().ok();
+    }
+
     pub fn load() -> Self {
-        Self::load_from(&Self::path()).unwrap_or_default()
+        let mut s = Self::load_from(&Self::path()).unwrap_or_default();
+        // 配对 token 一次性生成并落盘:之后 QR 与手机记忆共用,换 token 走「重置配对」
+        if s.lan_token.is_empty() {
+            s.lan_token = generate_token();
+            s.save().ok();
+        }
+        s
     }
 
     pub fn load_from(path: &std::path::Path) -> Option<Self> {
@@ -85,6 +116,19 @@ impl Settings {
     }
 }
 
+/// 16 位 hex 配对 token:xorshift 从时间+pid 播种,非密码学强度但够 LAN 门禁用
+pub fn generate_token() -> String {
+    let seed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos() as u64
+        ^ ((std::process::id() as u64) << 32);
+    let mut rng = crate::rng::XorShift64::new(seed ^ 0x9E37_79B9_7F4A_7C15);
+    let a = rng.next_u64();
+    let b = rng.next_u64();
+    format!("{a:08x}{b:08x}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -96,6 +140,7 @@ mod tests {
         assert_eq!(s.jitter, 0.6);
         assert!(!s.by_length);
         assert_eq!(s.max_n, 8);
+        assert!(s.recursive_scan);
     }
 
     #[test]
@@ -111,6 +156,11 @@ mod tests {
             max_n: 99, // 非法 → 收敛到 12
             skip_black: false,
             find_sharpest: true,
+            recursive_scan: false,
+            ffmpeg_dir: String::new(),
+            lan_port: 0, // 非法 → 收敛到 47123
+            lan_token: String::new(),
+            auto_send: true,
         };
         Settings::save_to(&p, &s).unwrap();
         let loaded = Settings::load_from(&p).unwrap();

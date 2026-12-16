@@ -185,7 +185,7 @@ impl Library {
         Ok(())
     }
 
-    /// 导出落库(mode:0 快速 / 1 精选)
+    /// 导出落库(mode:0 快速 / 1 精选),返回 cliplet 行 id(D39 自动发送按 id 回查)
     #[allow(clippy::too_many_arguments)]
     pub fn record_export(
         &self,
@@ -196,7 +196,7 @@ impl Library {
         end_t: f64,
         window_w: f64,
         export_path: &str,
-    ) -> Result<(), String> {
+    ) -> Result<i64, String> {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
@@ -208,7 +208,7 @@ impl Library {
                 rusqlite::params![media_id, mode, center_t, start_t, end_t, window_w, export_path, now],
             )
             .map_err(|e| format!("记录导出失败:{e}"))?;
-        Ok(())
+        Ok(self.conn.last_insert_rowid())
     }
 
     pub fn recent_exports(&self, limit: i64) -> Result<Vec<ExportRow>, String> {

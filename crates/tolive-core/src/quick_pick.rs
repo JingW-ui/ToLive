@@ -29,8 +29,37 @@ pub const SHARP_SEARCH_RADIUS: f64 = 0.5;
 pub const SHARP_SAMPLE_COUNT: usize = 7;
 /// 峰值拉普拉斯方差低于该值视为静止画面,放弃微调(0-255 像素尺度;M6 校准)
 pub const SHARP_MIN_VARIANCE: f64 = 60.0;
+/// 亮度批量采样的步数/批:D26 每批一个 FFmpeg 进程,批间保留早退
+pub const LUMA_BATCH_STEPS: usize = 30;
 
 const EPS: f64 = 1e-9;
+
+/// 张数 = f(时长, 模式):与 [`pick`] 内部计数逐字一致,但零探测即可算出,
+/// 供导出预知进度总数(D26)。短于 [`MIN_DURATION`] 返回 0(与 SkippedTooShort 对齐)。
+pub fn cliplet_count(mode: CountMode, window_w: f64, duration: f64) -> usize {
+    let t = duration;
+    if t < MIN_DURATION {
+        return 0;
+    }
+    match mode {
+        // 固定 3 张:装不下 3 窗(T < 3W)直接退化 1 张,不阶梯(dev-decisions D1)
+        CountMode::Fixed3 => {
+            if t < 3.0 * window_w {
+                1
+            } else {
+                3
+            }
+        }
+        // 按长度递增:T ≤ 10s 恒 1 张;否则 ceil(T/12) 封顶(dev-decisions D5)
+        CountMode::ByLength { max_n } => {
+            if t <= 10.0 {
+                1
+            } else {
+                ((t / 12.0).ceil() as u32).clamp(1, max_n) as usize
+            }
+        }
+    }
+}
 
 /// 对单个媒体执行快速选段,返回 [`PickOutcome`]。
 ///
@@ -56,25 +85,8 @@ pub fn pick(
     let safe_lo = window_w / 2.0;
     let safe_hi = t - window_w / 2.0;
 
-    let n = match params.mode {
-        // 固定 3 张:装不下 3 窗(T < 3W)直接退化 1 张,不阶梯(dev-decisions D1)
-        CountMode::Fixed3 => {
-            if t < 3.0 * params.window_w {
-                1
-            } else {
-                3
-            }
-        }
-        // 按长度递增:T ≤ 10s 恒 1 张;否则 ceil(T/12) 封顶(dev-decisions D5,
-        // 与 §14.1 的 60s→5 一致;§6.2 的 floor+1 在 60s 处差一)
-        CountMode::ByLength { max_n } => {
-            if t <= 10.0 {
-                1
-            } else {
-                ((t / 12.0).ceil() as u32).clamp(1, max_n) as usize
-            }
-        }
-    };
+    // 张数只依赖时长与模式(D26 抽出为 cliplet_count,导出端零探测复用同一口径)
+    let n = cliplet_count(params.mode, params.window_w, t);
 
     // 锚点:N=1 取中点;否则在 20% ~ 80% 区间均匀铺(§6.2 公式,dev-decisions D5)
     let anchors: Vec<f64> = if n == 1 {
@@ -154,40 +166,48 @@ pub fn pick(
 }
 
 /// 在 [0, T×0.45] 内以固定步长找首个亮度正常点;找不到返回 None(不瞎推,D8)。
+/// D26:按批交给探针(FFmpeg 实现每批一个进程),批间保留"找到即停"的早退。
 fn find_first_normal(probe: &mut dyn LumaProbe, total: f64) -> Option<f64> {
     let cap = total * BLACK_CENTER_CAP_RATIO;
     let mut t = 0.0;
     while t <= cap + EPS {
-        if probe.mean_luma(t, LUMA_SAMPLE_SPAN) >= BLACK_LUMA_THRESHOLD {
-            return Some(t);
+        let remaining_steps = ((cap + EPS - t) / LUMA_SCAN_STEP).floor() as usize + 1;
+        let n = LUMA_BATCH_STEPS.min(remaining_steps);
+        let ts: Vec<f64> = (0..n).map(|i| t + i as f64 * LUMA_SCAN_STEP).collect();
+        let samples: Vec<(f64, f64)> =
+            ts.iter().map(|ti| (*ti, LUMA_SAMPLE_SPAN)).collect();
+        for (ti, v) in ts.into_iter().zip(probe.mean_lumas(&samples)) {
+            if v >= BLACK_LUMA_THRESHOLD {
+                return Some(ti);
+            }
         }
-        t += LUMA_SCAN_STEP;
+        t += n as f64 * LUMA_SCAN_STEP;
     }
     None
 }
 
 /// 采样:以 center 为中点、±radius 等距取 SHARP_SAMPLE_COUNT 帧,
-/// 返回 (最佳偏移, 峰值方差, center 帧方差)
+/// 返回 (最佳偏移, 峰值方差, center 帧方差)。
+/// D26:采样点一次性交给探针(FFmpeg 实现合并为一个进程)。
 fn sample_peak(
     probe: &mut dyn SharpnessProbe,
     center: f64,
     radius: f64,
 ) -> (f64, f64, f64) {
     let mid = SHARP_SAMPLE_COUNT / 2;
+    let ts: Vec<f64> = (0..SHARP_SAMPLE_COUNT)
+        .map(|i| center - radius + 2.0 * radius * i as f64 / (SHARP_SAMPLE_COUNT - 1) as f64)
+        .collect();
+    let vars = probe.laplacian_variances(&ts);
     let mut best_off = 0.0;
     let mut best_var = f64::NEG_INFINITY;
-    let mut center_var = f64::NEG_INFINITY;
-    for i in 0..SHARP_SAMPLE_COUNT {
-        let off = -radius + 2.0 * radius * i as f64 / (SHARP_SAMPLE_COUNT - 1) as f64;
-        let v = probe.laplacian_variance(center + off);
-        if i == mid {
-            center_var = v;
-        }
-        if v > best_var {
-            best_var = v;
-            best_off = off;
+    for (i, v) in vars.iter().enumerate() {
+        if *v > best_var {
+            best_var = *v;
+            best_off = ts[i] - center;
         }
     }
+    let center_var = vars.get(mid).copied().unwrap_or(f64::NEG_INFINITY);
     (best_off, best_var, center_var)
 }
 

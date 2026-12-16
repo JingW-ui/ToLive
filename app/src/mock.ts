@@ -2,9 +2,9 @@
 // 仅 vite dev/build 的动态分支;无视频帧,但时间轴/transport/分隔条可全交互)。
 // 用法:pnpm dev 后开 http://localhost:5173/?mock
 const CARDS = [
-  { id: 1, path: "C:\\v\\DJI_0001.MP4", filename: "DJI_0001.MP4", duration: 45.2, lrf: true, thumbs: [] },
-  { id: 2, path: "C:\\v\\DJI_0002.MP4", filename: "DJI_0002.MP4", duration: 2707.9, lrf: true, thumbs: [] },
-  { id: 3, path: "C:\\v\\DJI_0003.MP4", filename: "DJI_0003.MP4", duration: 12.4, lrf: false, thumbs: [] },
+  { id: 1, path: "C:\\v\\DJI_0001.MP4", filename: "DJI_0001.MP4", duration: 45.2, lrf: true, poster: "" },
+  { id: 2, path: "C:\\v\\DJI_0002.MP4", filename: "DJI_0002.MP4", duration: 2707.9, lrf: true, poster: "" },
+  { id: 3, path: "C:\\v\\DJI_0003.MP4", filename: "DJI_0003.MP4", duration: 12.4, lrf: false, poster: "" },
 ];
 const FLAGS = [
   { id: "f1", center_t: 10, start_t: 8.5, end_t: 11.5, cover_from: "center", jitter_applied: 0, marked_junk: false },
@@ -20,6 +20,8 @@ const SETTINGS = {
   maxN: 3,
   skipBlack: true,
   findSharpest: true,
+  recursiveScan: true,
+  ffmpegDir: "",
 };
 
 let seq = 100;
@@ -60,6 +62,13 @@ let seq = 100;
         return Promise.resolve(`D:\\out\\clip_${++seq}.mp4`);
       case "open_dir":
         return Promise.resolve(null);
+      case "check_tools":
+        return Promise.resolve({
+          ffmpeg: "C:\\mock\\ffmpeg.exe",
+          ffprobe: "C:\\mock\\ffprobe.exe",
+          source: "PATH",
+          version: "7.0.2-mock",
+        });
       default:
         console.info("[mock] invoke", cmd, args);
         return Promise.resolve(null);

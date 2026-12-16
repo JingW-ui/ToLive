@@ -2,6 +2,7 @@
   import { convertFileSrc, invoke } from "@tauri-apps/api/core";
   import { untrack } from "svelte";
   import { listen } from "@tauri-apps/api/event";
+  import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
   import { open } from "@tauri-apps/plugin-dialog";
 
   interface MediaCard {
@@ -10,17 +11,19 @@
     filename: string;
     duration: number;
     lrf: boolean;
-    thumbs: string[];
+    poster: string;
   }
   interface Progress {
     done: number;
     total: number;
     filename: string;
+    phase?: string;
   }
   interface ExportReport {
     ok: number;
     failed: string[];
     outputDir: string;
+    newIds?: number[];
   }
   interface ExportRow {
     id: number;
@@ -39,6 +42,40 @@
     maxN: number;
     skipBlack: boolean;
     findSharpest: boolean;
+    recursiveScan: boolean;
+    ffmpegDir: string;
+    autoSend: boolean;
+  }
+  interface LanInfo {
+    port: number;
+    token: string;
+    ips: string[];
+    payload: string;
+    qr: string;
+    connected: boolean;
+    device: string;
+  }
+  interface LanEvent {
+    kind: "phone" | "send-progress" | "send-done";
+    connected: boolean;
+    device: string;
+    done: number;
+    total: number;
+    filename: string;
+    ok: number;
+    skip: number;
+    failed: string[];
+  }
+  interface SendOutcome {
+    ok: number;
+    skip: number;
+    failed: string[];
+  }
+  interface ToolsInfo {
+    ffmpeg: string;
+    ffprobe: string;
+    source: string;
+    version: string;
   }
   interface LogLine {
     id: number;
@@ -74,7 +111,7 @@
     duration: number;
     fps: number;
     lrfPath: string | null;
-    thumbs: string[];
+    poster: string;
     tlThumbs?: string[];
   }
   interface GalleryItem {
@@ -85,7 +122,7 @@
     selected: boolean;
   }
 
-  type View = "quick" | "picker" | "gallery" | "records" | "logs" | "settings";
+  type View = "quick" | "picker" | "gallery" | "records" | "send" | "logs" | "settings";
 
   let view = $state<View>("quick");
   let settings = $state<Settings | null>(null);
@@ -94,10 +131,19 @@
   let cards = $state<MediaCard[]>([]);
   let scanning = $state(false);
   let scanProgress = $state<Progress>({ done: 0, total: 0, filename: "" });
+  let dragOver = $state(false);
+  let scanSeen = new Set<string>(); // 本次扫描已上屏的路径(scan-card 流与权威列表去重)
   let exporting = $state(false);
   let progress = $state<Progress>({ done: 0, total: 0, filename: "" });
   let report = $state<ExportReport | null>(null);
   let exports = $state<ExportRow[]>([]);
+  // —— 局域网发送(D39)——
+  let lan = $state<LanInfo | null>(null);
+  let lanPhone = $state({ connected: false, device: "" });
+  let sendSel = $state<number[]>([]);
+  let sending = $state(false);
+  let sendProgress = $state<Progress>({ done: 0, total: 0, filename: "" });
+  let sendResult = $state<SendOutcome | null>(null);
   let errMsg = $state("");
   let lastScanned = $state("");
   let flagCounts = $state<Record<string, number>>({});
@@ -211,6 +257,7 @@
     { view: "quick", label: "快速模式", icon: "zap" },
     { view: "picker", label: "人工精选", icon: "crosshair" },
     { view: "records", label: "导出记录", icon: "history" },
+    { view: "send", label: "发送手机", icon: "smartphone" },
     { view: "logs", label: "日志", icon: "terminal" },
     { view: "settings", label: "设置", icon: "sliders" },
   ];
@@ -253,6 +300,8 @@
       '<rect width="18" height="18" x="3" y="3" rx="2" ry="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/>',
     "triangle-alert":
       '<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><path d="M12 9v4"/><path d="M12 17h.01"/>',
+    smartphone:
+      '<rect width="14" height="20" x="5" y="2" rx="2" ry="2"/><path d="M12 18h.01"/>',
   };
 
   function iconSvg(name: string): string {
@@ -323,17 +372,98 @@
     const un3 = listen<string>("scan-warning", (e) => {
       appendLog(e.payload, "err");
     });
-    const un4 = listen<{ path: string; thumbs: string[] }>("thumb-ready", (e) => {
-      const { path, thumbs } = e.payload;
-      cards = cards.map((m) => (m.path === path ? { ...m, thumbs } : m));
+    const un4 = listen<{ path: string; poster: string }>("poster-ready", (e) => {
+      const { path, poster } = e.payload;
+      cards = cards.map((m) => (m.path === path ? { ...m, poster } : m));
+    });
+    const un5 = listen<MediaCard>("scan-card", (e) => {
+      // 渐进上屏(D28):边扫边追加进网格;scanning 已关说明是迟到回声,权威列表已接管
+      if (!scanning) return;
+      const m = e.payload;
+      if (scanSeen.has(m.path)) return;
+      scanSeen.add(m.path);
+      cards = [...cards, m].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+    });
+    const un6 = listen<LanEvent>("lan-event", (e) => {
+      const ev = e.payload;
+      if (ev.kind === "phone") {
+        lanPhone = { connected: ev.connected, device: ev.device };
+        if (ev.connected) {
+          appendLog(`手机已连接:${ev.device}`, "ok");
+          notify(`手机已连接:${ev.device}`);
+        } else {
+          appendLog("手机已断开", "warn");
+        }
+        if (lan) lan = { ...lan, connected: ev.connected, device: ev.device };
+      } else if (ev.kind === "send-progress") {
+        sending = true;
+        sendProgress = { done: ev.done, total: ev.total, filename: ev.filename };
+      } else if (ev.kind === "send-done") {
+        sending = false;
+        sendResult = { ok: ev.ok, skip: ev.skip, failed: ev.failed };
+        const parts = [`发送完成:新入库 ${ev.ok}`];
+        if (ev.skip) parts.push(`跳过(已在相册)${ev.skip}`);
+        if (ev.failed.length) parts.push(`失败 ${ev.failed.length}`);
+        appendLog(parts.join(" · "), ev.failed.length ? "warn" : "ok");
+        notify(parts.join(" · "), ev.failed.length ? "warn" : "ok");
+      }
     });
     return () => {
       un.then((f) => f());
       un2.then((f) => f());
       un3.then((f) => f());
       un4.then((f) => f());
+      un5.then((f) => f());
+      un6.then((f) => f());
     };
   });
+
+  // 拖拽导入(D28,Concat DropHandler 同款):文件夹/文件丢进窗口即切库
+  $effect(() => {
+    let depth = 0;
+    const un = getCurrentWebviewWindow().onDragDropEvent((e) => {
+      if (e.payload.type === "enter") {
+        depth += 1;
+        dragOver = true;
+      } else if (e.payload.type === "over") {
+        dragOver = true;
+      } else if (e.payload.type === "leave") {
+        depth = Math.max(0, depth - 1);
+        if (depth === 0) dragOver = false;
+      } else if (e.payload.type === "drop") {
+        depth = 0;
+        dragOver = false;
+        void handleDrop(e.payload.paths);
+      }
+    });
+    return () => {
+      un.then((f) => f());
+    };
+  });
+
+  async function handleDrop(paths: string[]) {
+    if (scanning) {
+      notify("正在整理素材库,请稍后再拖入", "warn");
+      return;
+    }
+    if (!paths.length || !settings) return;
+    try {
+      // 目录→直接用;散装文件→后端解析共同父目录(单 srcDir 中心制)
+      const dir = await invoke<string>("resolve_drop", { paths });
+      if (typeof dir !== "string" || !dir) return;
+      if (dir === settings.srcDir) {
+        appendLog(`拖入目录已在库中:${dir}`);
+        return;
+      }
+      settings = await invoke<Settings>("save_settings", {
+        settings: { ...settings, srcDir: dir },
+      });
+      appendLog(`拖入导入:${dir}`);
+    } catch (e) {
+      errMsg = String(e);
+      appendLog(String(e), "err");
+    }
+  }
 
   // 启动即载入设置
   $effect(() => {
@@ -346,6 +476,23 @@
         errMsg = String(e);
         appendLog(String(e), "err");
       });
+  });
+
+  // 工具链体检(D29):启动即报告 ffmpeg 定位结果,缺了第一时间知道而非首次导出才炸
+  $effect(() => {
+    invoke<ToolsInfo>("check_tools")
+      .then((t) => {
+        if (t.version) {
+          appendLog(`工具链就绪:ffmpeg ${t.version} · ${t.source} · ${t.ffmpeg}`, "ok");
+        } else {
+          appendLog(
+            `ffmpeg 未就绪(${t.source}:${t.ffmpeg})——请安装到 PATH 或在设置页指定目录`,
+            "err",
+          );
+          notify("ffmpeg 未就绪,导出将失败", "warn");
+        }
+      })
+      .catch(() => {});
   });
 
   // 源目录变化(含启动恢复)→ 自动整理素材库;导出不依赖这一步
@@ -364,6 +511,60 @@
     }
   });
 
+  // 进入「发送手机」页时拉取配对信息与成品列表(D39)
+  $effect(() => {
+    if (view === "send") {
+      invoke<LanInfo>("lan_info")
+        .then((i) => {
+          lan = i;
+          lanPhone = { connected: i.connected, device: i.device };
+        })
+        .catch((e) => appendLog(String(e), "err"));
+      loadExports();
+    }
+  });
+
+  async function loadLan() {
+    try {
+      lan = await invoke<LanInfo>("lan_info");
+      lanPhone = { connected: lan.connected, device: lan.device };
+    } catch (e) {
+      appendLog(String(e), "err");
+    }
+  }
+
+  function toggleSend(id: number) {
+    sendSel = sendSel.includes(id) ? sendSel.filter((x) => x !== id) : [...sendSel, id];
+  }
+
+  async function sendToPhone() {
+    if (!sendSel.length || sending) return;
+    errMsg = "";
+    sendResult = null;
+    sending = true;
+    sendProgress = { done: 0, total: sendSel.length, filename: "" };
+    appendLog(`开始发送 ${sendSel.length} 对成品到手机…`);
+    try {
+      await invoke<SendOutcome>("lan_send", { ids: sendSel });
+      // 结果以 send-done 事件为准;此处只兜错误
+    } catch (e) {
+      sending = false;
+      errMsg = String(e);
+      appendLog(`发送失败:${e}`, "err");
+      notify(`发送失败:${e}`, "err");
+    }
+  }
+
+  async function resetToken() {
+    try {
+      await invoke<string>("lan_reset_token");
+      appendLog("配对码已重置,旧手机需重新扫码", "warn");
+      loadLan();
+    } catch (e) {
+      appendLog(String(e), "err");
+    }
+  }
+
   // 进入「设置」页时,以已保存值为草稿
   $effect(() => {
     if (view === "settings" && settings) {
@@ -372,13 +573,14 @@
     }
   });
 
-  async function pickDir(which: "src" | "out") {
+  async function pickDir(which: "src" | "out" | "ffmpeg") {
     const dir = await open({ directory: true, multiple: false });
     if (typeof dir !== "string" || !settings) return;
-    const next = { ...settings, [which === "src" ? "srcDir" : "exportDir"]: dir };
+    const key = which === "src" ? "srcDir" : which === "out" ? "exportDir" : "ffmpegDir";
+    const next = { ...settings, [key]: dir };
     try {
       settings = await invoke<Settings>("save_settings", { settings: next });
-      appendLog(`${which === "src" ? "源目录" : "导出目录"}:${dir}`);
+      appendLog(`${which === "src" ? "源目录" : which === "out" ? "导出目录" : "FFmpeg 目录"}:${dir}`);
     } catch (e) {
       errMsg = String(e);
       appendLog(String(e), "err");
@@ -391,16 +593,17 @@
     errMsg = "";
     report = null;
     cards = [];
+    scanSeen = new Set();
     scanning = true;
     scanProgress = { done: 0, total: 0, filename: "" };
     try {
       cards = await invoke<MediaCard[]>("scan_dir", { dir });
       appendLog(`素材库就绪:${cards.length} 个视频`, "ok");
       notify(`素材库就绪 ${cards.length} 个视频`);
-      // 后台补缩略条(D18):不阻塞扫描完成,更不阻塞导出
-      invoke<number>("generate_thumbs", { dir })
+      // 后台补单帧封面(D27):不阻塞扫描完成,更不阻塞导出
+      invoke<number>("gen_posters", { dir })
         .then((n) => {
-          if (n > 0) appendLog(`缩略条已补齐:${n} 个`, "ok");
+          if (n > 0) appendLog(`封面已补齐:${n} 个`, "ok");
         })
         .catch((e) => appendLog(String(e), "err"));
     } catch (e) {
@@ -414,7 +617,7 @@
     errMsg = "";
     report = null;
     exporting = true;
-    progress = { done: 0, total: 0, filename: "" };
+    progress = { done: 0, total: 0, filename: "", phase: "" };
     appendLog("开始导出…");
     try {
       report = await invoke<ExportReport>("export_quick");
@@ -430,6 +633,14 @@
       appendLog(String(e), "err");
     }
     exporting = false;
+    // D26:导出期间封面生成让过路,这里重新触发补齐余量(缓存天然断点续传)
+    if (settings?.srcDir) {
+      invoke<number>("gen_posters", { dir: settings.srcDir })
+        .then((n) => {
+          if (n > 0) appendLog(`缩略条已补齐:${n} 个`, "ok");
+        })
+        .catch((e) => appendLog(String(e), "err"));
+    }
   }
 
   async function openOutput() {
@@ -491,7 +702,7 @@
         duration: probe.duration,
         fps: probe.fps,
         lrfPath: probe.lrfPath,
-        thumbs: m.thumbs,
+        poster: m.poster,
       };
       flags = await invoke<Flag[]>("load_flags", { src: m.path });
       selId = null;
@@ -908,9 +1119,9 @@
     return `${m}:${String(s).padStart(2, "0")}`;
   }
 
-  // 时间轴帧序列:高密度条优先(未就绪先用库 16 张),缩小时按密度抽稀渲染
+  // 时间轴帧序列:高密度条(未就绪先空着),缩小时按密度抽稀渲染
   const tlFrames = $derived.by(() => {
-    const list = pm?.tlThumbs?.length ? pm.tlThumbs : (pm?.thumbs ?? []);
+    const list = pm?.tlThumbs ?? [];
     if (!pm || !list.length) return [] as { src: string; w: number }[];
     const span = pm.duration / list.length;
     const k = Math.max(1, Math.round((span * pxPerSec) / 140));
@@ -1093,7 +1304,7 @@
           filename: pm.filename,
           duration: pm.duration,
           flags,
-          thumbs: pm.thumbs,
+          poster: pm.poster,
         },
       ],
       "本片旗标",
@@ -1104,6 +1315,7 @@
     const dir = settings?.srcDir;
     if (!dir) return;
     try {
+      const cardsById = new Map(cards.map((c) => [c.path, c.poster]));
       const list = await invoke<FlaggedMedia[]>("all_flags", { dir });
       openGallery(
         list.map((m) => ({
@@ -1111,7 +1323,7 @@
           filename: m.filename,
           duration: m.duration,
           flags: m.flags,
-          thumbs: [] as string[],
+          poster: cardsById.get(m.path) ?? "",
         })),
         "全部旗标",
       );
@@ -1122,22 +1334,13 @@
 
   // —— 画廊(Screen C,M4):精选批量导出的强制预审 ——
 
-  function nearestThumb(duration: number, thumbs: string[], center: number): string | null {
-    if (!thumbs.length) return null;
-    const i = Math.min(
-      thumbs.length - 1,
-      Math.max(0, Math.round((center / Math.max(duration, 0.1)) * thumbs.length)),
-    );
-    return thumbs[i] ?? null;
-  }
-
   function openGallery(
     list: {
       src: string;
       filename: string;
       duration: number;
       flags: Flag[];
-      thumbs?: string[];
+      poster?: string;
     }[],
     label: string,
   ) {
@@ -1148,7 +1351,8 @@
           src: m.src,
           filename: m.filename,
           flag: f,
-          thumb: nearestThumb(m.duration, m.thumbs ?? [], f.center_t),
+          // D27:胶片条退役,画廊预览图用封面顶着(时刻不精确但零成本)
+          thumb: m.poster || null,
           selected: true,
         })),
     );
@@ -1251,8 +1455,23 @@
   const pct = $derived(
     progress.total > 0 ? Math.round((progress.done / progress.total) * 100) : 0,
   );
+  // 卡片角标时长:m:ss(过 1h 进 h:mm:ss),Concat Fmt.short-duration 同款
+  function fmtDur(s: number): string {
+    const t = Math.max(0, Math.round(s));
+    const h = Math.floor(t / 3600);
+    const m = Math.floor((t % 3600) / 60);
+    const sec = t % 60;
+    const mm = String(m).padStart(h > 0 ? 2 : 1, "0");
+    const ss = String(sec).padStart(2, "0");
+    return h > 0 ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
+  }
   const statusText = $derived.by(() => {
-    if (exporting) return `导出中 ${progress.done}/${progress.total} · ${pct}%`;
+    if (exporting) {
+      // D26:分析相可见 —— 规划阶段显示"分析中 i/N",不再卡 0%
+      if (progress.phase === "analyze")
+        return `分析中 ${progress.done}/${progress.total} · ${progress.filename}`;
+      return `导出中 ${progress.done}/${progress.total} · ${pct}%`;
+    }
     if (scanning) return `整理素材库 ${scanProgress.done}/${scanProgress.total}…`;
     const s = settings;
     if (!s?.srcDir) return "先选择源目录";
@@ -1271,15 +1490,17 @@
       onkeydown={(e) => e.key === "Enter" && openPicker(m)}
       oncontextmenu={(e) => openCtx(e, m)}
     >
-      <div class="strip">
-        {#each m.thumbs as t (t)}
-          <img src={convertFileSrc(t)} loading="lazy" alt="" draggable="false" />
-        {/each}
+      <div class="cover">
+        {#if m.poster}
+          <img src={convertFileSrc(m.poster)} loading="lazy" alt="" draggable="false" />
+        {:else}
+          <span class="cover-ph">{@html iconSvg("play")}</span>
+        {/if}
+        <span class="dur">{fmtDur(m.duration)}</span>
       </div>
       <div class="meta">
         <span class="fname" title={m.path}>{m.filename}</span>
         {#if flagCounts[m.path]}<span class="badge flag">⚑{flagCounts[m.path]}</span>{/if}
-        <span class="badge">{m.duration.toFixed(1)}s</span>
         {#if m.lrf}<span class="badge dim">LRF</span>{/if}
       </div>
     </div>
@@ -1298,12 +1519,18 @@
       {/each}
     </nav>
     <div class="foot">
-      <div class="ver">v0.1.0</div>
+      <div class="ver">v1.0.0</div>
       <div class="sub">vivo 同名配对 · D13</div>
     </div>
   </aside>
 
   <main>
+    <!-- 拖拽导入遮罩(D28):pointer-events none,落下事件仍直达窗口 -->
+    {#if dragOver}
+      <div class="dropzone">
+        <div class="dz-card">{@html iconSvg("folder-open")}松开以导入素材</div>
+      </div>
+    {/if}
     {#if view === "quick"}
       <div class="page">
         <header class="bar">
@@ -1406,7 +1633,7 @@
             onclick={doExport}
             disabled={scanning || exporting || !settings?.srcDir || !settings?.exportDir}
           >
-            {exporting ? `导出中 ${pct}%` : "开始导出"}
+            {exporting ? (progress.phase === "analyze" ? "分析中…" : `导出中 ${pct}%`) : "开始导出"}
           </button>
         </footer>
       </div>
@@ -1830,6 +2057,120 @@
           {/if}
         </div>
       </div>
+    {:else if view === "send"}
+      <div class="page">
+        <header class="bar">
+          <h1>发送手机</h1>
+          {#if lanPhone.connected}
+            <span class="badge">{lanPhone.device || "手机"} · 已连接</span>
+          {:else if lan}
+            <span class="badge">未连接 · 端口 {lan.port}</span>
+          {/if}
+        </header>
+        <div class="page-body">
+          {#if !lan}
+            <div class="hint">读取配对信息中…</div>
+          {:else if !lanPhone.connected}
+            <section class="panel">
+              <header class="panel-head">扫码配对</header>
+              <div class="panel-body send-pair">
+                <div class="qr" title={lan.payload}>{@html lan.qr}</div>
+                <div class="pair-side">
+                  <p>手机 ToLive → 素材库右上角 <b>「电脑」</b>图标 → 扫码连接。</p>
+                  <p class="hint">扫码不灵时,在手机页选「手动输入」,按下面信息填:</p>
+                  <div class="mono pair-code">
+                    {#each lan.ips as ip (ip)}
+                      <div>{ip}:{lan.port}</div>
+                    {/each}
+                    <div>配对码 <b>{lan.token}</b></div>
+                  </div>
+                  <div class="send-actions">
+                    <button class="btn ghost sm" onclick={resetToken}>重置配对码</button>
+                    <button class="btn ghost sm" onclick={loadLan}>刷新</button>
+                  </div>
+                  <p class="hint">
+                    PC 与手机需在同一局域网;首次监听会弹 Windows 防火墙提示,勾选「专用网络」允许。
+                    路由器若开了 AP 隔离会连不上,可改用手机热点兜底。
+                  </p>
+                </div>
+              </div>
+            </section>
+          {:else}
+            <section class="panel">
+              <header class="panel-head">选择成品发送到 {lanPhone.device || "手机"}(成对写入手机相册,实况配对)</header>
+              <div class="panel-body">
+                {#if exports.length === 0}
+                  <div class="hint">还没有导出成品——先去快速模式跑一批。</div>
+                {:else}
+                  <div class="send-actions">
+                    <button class="btn primary sm" disabled={sending || sendSel.length === 0} onclick={sendToPhone}>
+                      {sending ? "发送中…" : `发送所选 (${sendSel.length})`}
+                    </button>
+                    <button
+                      class="btn ghost sm"
+                      disabled={sending}
+                      onclick={() =>
+                        (sendSel = sendSel.length === exports.length ? [] : exports.map((x) => x.id))}
+                    >
+                      {sendSel.length === exports.length ? "全不选" : "全选"}
+                    </button>
+                    {#if sending}
+                      <span class="grow"></span>
+                      <span class="mono">
+                        {sendProgress.done}/{sendProgress.total} · {sendProgress.filename}
+                      </span>
+                    {/if}
+                  </div>
+                  {#if sending}
+                    <div class="send-bar">
+                      <div
+                        class="send-bar-fill"
+                        style={`width:${sendProgress.total ? (sendProgress.done / sendProgress.total) * 100 : 0}%`}
+                      ></div>
+                    </div>
+                  {:else if sendResult}
+                    <div class="hint">
+                      已发送 {sendResult.ok}
+                      {sendResult.skip ? ` · 跳过(已在相册)${sendResult.skip}` : ""}
+                      {sendResult.failed.length ? ` · 失败 ${sendResult.failed.length}` : ""}
+                      {sendResult.failed.length ? `:${sendResult.failed.join(";")}` : ""}
+                    </div>
+                  {/if}
+                  <table>
+                    <thead>
+                      <tr>
+                        <th></th>
+                        <th>时间</th>
+                        <th>源视频</th>
+                        <th>中心</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {#each exports as x (x.id)}
+                        <tr class:selrow={sendSel.includes(x.id)}>
+                          <td>
+                            <input
+                              type="checkbox"
+                              checked={sendSel.includes(x.id)}
+                              onchange={() => toggleSend(x.id)}
+                              disabled={sending}
+                            />
+                          </td>
+                          <td class="mono">
+                            {new Date(x.createdAt * 1000).toLocaleString("zh-CN", { hour12: false })}
+                          </td>
+                          <td class="mono" title={x.exportPath}>{x.mediaFilename}</td>
+                          <td class="mono">T{x.centerT.toFixed(3)}</td>
+                        </tr>
+                      {/each}
+                    </tbody>
+                  </table>
+                {/if}
+              </div>
+            </section>
+          {/if}
+        </div>
+      </div>
     {:else if view === "logs"}
       <div class="page">
         <header class="bar">
@@ -1876,7 +2217,32 @@
                   <input readonly value={draft.exportDir} placeholder="动图将落在此目录" />
                   <button class="btn outline" onclick={() => pickDir("out")}>选择…</button>
                 </div>
-                <div class="hint">源目录跨模式共用:这里选一次,快速模式与人工精选同步生效。</div>
+                <div class="row">
+                  <label>包含子目录</label>
+                  <label class="inline">
+                    <input type="checkbox" bind:checked={draft.recursiveScan} />扫描时进入子目录(≤3 层)
+                  </label>
+                </div>
+                <div class="row">
+                  <label>FFmpeg</label>
+                  <input
+                    readonly
+                    value={draft.ffmpegDir}
+                    placeholder="留空 = 自动定位(环境变量 → PATH → 程序目录)"
+                  />
+                  <button class="btn outline" onclick={() => pickDir("ffmpeg")}>选择…</button>
+                  {#if draft.ffmpegDir}
+                    <button
+                      class="btn outline"
+                      onclick={() => {
+                        if (draft) draft = { ...draft, ffmpegDir: "" };
+                      }}
+                    >
+                      清除
+                    </button>
+                  {/if}
+                </div>
+                <div class="hint">源目录跨模式共用:这里选一次,快速模式与人工精选同步生效。FFmpeg 目录改动即时生效,无需重启。</div>
               </div>
             </section>
             <section class="panel">
@@ -1936,6 +2302,12 @@
                   </label>
                   <label class="inline">
                     <input type="checkbox" bind:checked={draft.findSharpest} />寻最清晰帧
+                  </label>
+                </div>
+                <div class="row">
+                  <label>局域网</label>
+                  <label class="inline">
+                    <input type="checkbox" bind:checked={draft.autoSend} />导出完成后自动发送到已连接手机
                   </label>
                 </div>
                 <div class="hint">
@@ -2152,6 +2524,62 @@
     padding: 2px 8px;
     flex: none;
     line-height: 1.4;
+  }
+
+  /* —— 局域网发送(D39)—— */
+  .send-pair {
+    display: flex;
+    gap: 20px;
+    align-items: flex-start;
+    flex-wrap: wrap;
+  }
+  .qr {
+    flex: none;
+    width: 264px;
+    height: 264px;
+    background: #ffffff;
+    border-radius: 8px;
+    padding: 8px;
+  }
+  .qr :global(svg) {
+    display: block;
+    width: 100%;
+    height: 100%;
+  }
+  .pair-side {
+    flex: 1;
+    min-width: 260px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .pair-code {
+    background: var(--secondary);
+    border-radius: 6px;
+    padding: 8px 10px;
+    line-height: 1.7;
+  }
+  .send-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 10px;
+  }
+  .send-bar {
+    height: 8px;
+    border-radius: 999px;
+    background: var(--secondary);
+    overflow: hidden;
+    margin-bottom: 10px;
+  }
+  .send-bar-fill {
+    height: 100%;
+    background: var(--fg);
+    border-radius: 999px;
+    transition: width 0.2s ease;
+  }
+  .selrow {
+    background: var(--secondary);
   }
 
   .badge.dim {
@@ -2437,8 +2865,9 @@
   /* ===== 素材卡片 ===== */
   .grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
-    gap: 12px;
+    /* D27:Concat 素材箱密度(min-card 88px + gap 8px),取 150px 兼容文件名与徽章 */
+    grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+    gap: 8px;
   }
 
   .filmcard {
@@ -2454,23 +2883,61 @@
     border-color: rgba(255, 255, 255, 0.28);
   }
 
-  .strip {
-    display: flex;
-    height: 64px;
+  /* D27:单封面卡(Concat media-pane 式样)—— 16:9 图区 cover 裁切,
+     未就绪给 play 占位而非黑条,时长角标垫 scrim 贴图内右下 */
+  .cover {
+    position: relative;
+    aspect-ratio: 16 / 9;
+    background: var(--secondary);
+    overflow: hidden;
   }
 
-  .strip img {
-    flex: 1;
-    min-width: 0;
+  .cover img {
+    width: 100%;
+    height: 100%;
     object-fit: cover;
     display: block;
+  }
+
+  .cover-ph {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--muted-fg);
+    opacity: 0.32;
+  }
+
+  .cover-ph :global(svg) {
+    width: 22px;
+    height: 22px;
+  }
+
+  .dur {
+    position: absolute;
+    right: 4px;
+    bottom: 4px;
+    padding: 0 5px;
+    border-radius: var(--radius-sm);
+    background: rgba(0, 0, 0, 0.62);
+    color: #fff;
+    font-size: 10px;
+    line-height: 1.6;
+    font-variant-numeric: tabular-nums;
+    pointer-events: none;
+  }
+
+  .filmcard .badge {
+    font-size: 10px;
+    padding: 1px 7px;
   }
 
   .meta {
     display: flex;
     align-items: center;
-    gap: 8px;
-    padding: 7px 10px;
+    gap: 6px;
+    padding: 5px 8px;
   }
 
   .fname {
@@ -2479,7 +2946,7 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    font-size: 12px;
+    font-size: 11px;
     color: rgba(255, 255, 255, 0.8);
   }
 
@@ -3081,5 +3548,34 @@
 
   .ctx-item:hover {
     background: var(--accent);
+  }
+
+  /* ===== 拖拽导入遮罩(D28)===== */
+  .dropzone {
+    position: fixed;
+    inset: 0;
+    z-index: 300;
+    display: grid;
+    place-items: center;
+    background: rgba(0, 0, 0, 0.55);
+    /* 落点事件必须直达窗口,遮罩只做视觉 */
+    pointer-events: none;
+  }
+
+  .dz-card {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 18px 28px;
+    border: 2px dashed var(--border);
+    border-radius: 14px;
+    background: var(--muted);
+    color: var(--fg);
+    font-size: 15px;
+  }
+
+  .dz-card svg {
+    width: 22px;
+    height: 22px;
   }
 </style>

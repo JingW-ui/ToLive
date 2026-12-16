@@ -19,4 +19,22 @@ Thumbs.db
 
 # 本地产物(真机验证包)
 /validation-pack/
-ref/opencut/
+
+# 参考资料 / 第三方样例与样本(不进源码仓库)
+/ref/
+
+# 构建临时产物 / 端到端调试截图与日志
+/build/
+
+# 内置第三方二进制(随安装包分发,不进源码仓库)
+src-tauri/ffmpeg/
+
+# Flutter / Dart 移动端构建缓存
+mobile/.dart_tool/
+mobile/.idea/
+mobile/.flutter-plugins
+mobile/.flutter-plugins-dependencies
+mobile/android/.gradle/
+mobile/android/.kotlin/
+mobile/android/local.properties
+mobile/**/build/
