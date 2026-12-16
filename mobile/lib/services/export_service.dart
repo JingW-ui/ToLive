@@ -10,7 +10,9 @@ import '../core/mp4_meta.dart';
 import '../core/pixel_probe.dart';
 import '../core/quick_pick.dart';
 import '../core/rng.dart';
+import '../core/vivo_pair.dart';
 import '../models.dart';
+import 'dir_settings.dart';
 import 'media_channel.dart';
 import 'records_store.dart';
 
@@ -44,9 +46,11 @@ class ExportService {
 
   /// 导出选中的素材,返回成功张数。onProgress 口径同桌面版。
   /// D38:3 路并发工人池(每素材独立任务,Kotlin 媒体池 4 线程承接),大幅缩短批量导出耗时。
+  /// [dir]:落库目录(MediaStore 相对路径或 SAF 授权目录)。
   Future<int> exportAll(
     List<MediaCard> selected,
     QuickParams params,
+    ExportDir dir,
     void Function(ExportProgress) onProgress,
   ) async {
     final support = await getApplicationSupportDirectory();
@@ -103,14 +107,36 @@ class ExportService {
               c.endT * 1000,
               clipP,
             );
-            final uris = await MediaChannel.writePair(coverP, clipP, base);
-            await records.append(ExportRow(
-              baseName: base,
-              src: m.path,
-              uris: uris,
-              at: DateTime.now(),
-            ));
-            ok++;
+            // D13:每对生成一个 28 字符 ID,封面 EOI 后追加凭据、视频末尾挂 uuid 盒,
+            // 双端同 ID(与桌面端 tolive-mp::vivo 同构)。
+            final id = livephotoId(DateTime.now().millisecondsSinceEpoch);
+            File(coverP).writeAsBytesSync(
+              composeVivoCover(File(coverP).readAsBytesSync(), id),
+            );
+            File(clipP).writeAsBytesSync(
+              attachVivoUuidBox(File(clipP).readAsBytesSync(), id),
+            );
+            final r = await MediaChannel.writePairToDir(
+              coverP,
+              clipP,
+              base,
+              relPath: dir.isMedia ? dir.relPath : null,
+              treeUri: dir.isMedia ? null : dir.treeUri,
+            );
+            final status = (r['status'] ?? 'saved').toString();
+            if (status == 'skip') {
+              // 同名同尺寸已存在:不重复记记录,不计成功张数(去重语义同接收侧)
+            } else {
+              final uris = (r['uris'] as List? ?? const []).cast<String>();
+              await records.append(ExportRow(
+                baseName: r['base']?.toString() ?? base,
+                src: m.path,
+                uris: uris,
+                at: DateTime.now(),
+                dirLabel: dir.label,
+              ));
+              ok++;
+            }
           } finally {
             // 临时产物已进相册即删(失败则保留以便排查)
             try {
