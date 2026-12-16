@@ -47,3 +47,8 @@ kotlin {
 flutter {
     source = "../.."
 }
+
+dependencies {
+    // SAF 目录直写:DocumentFile.fromTreeUri(OpenDocumentTree 配套)
+    implementation("androidx.documentfile:documentfile:1.0.1")
+}
