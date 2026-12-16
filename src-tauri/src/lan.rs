@@ -361,7 +361,9 @@ async fn wait_for(rx: &mut mpsc::UnboundedReceiver<String>, kind: &str, ms: u64)
 
 // ---------- QR / 网卡 ----------
 
-/// 候选局域网 IPv4(默认路由出口排最前,去重,最多 4 个)
+/// 候选局域网 IPv4(默认路由出口排最前,去重,最多 4 个)。
+/// 排除 VMware/VBox/Hyper-V/WSL/Docker/蓝牙/TAP 等虚拟/桥接网卡:这些地址手机
+/// 路由不到,留在二维码候选里只会逐个 4s 超时拖慢扫码连接。
 pub fn lan_ips() -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     if let Ok(ip) = local_ip_address::local_ip() {
@@ -370,15 +372,26 @@ pub fn lan_ips() -> Vec<String> {
         }
     }
     if let Ok(ifas) = local_ip_address::list_afinet_netifas() {
-        for (_, ip) in ifas {
+        for (name, ip) in ifas {
             let s = ip.to_string();
-            if is_lan_v4(ip) && !out.contains(&s) {
+            if is_lan_v4(ip) && !is_virtual_iface(&name) && !out.contains(&s) {
                 out.push(s);
             }
         }
     }
     out.truncate(4);
     out
+}
+
+/// 接口名是否为虚拟/桥接网卡(大小写不敏感关键词匹配)
+fn is_virtual_iface(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    [
+        "vmnet", "vbox", "virtualbox", "vethernet", "wsl", "hyper-v", "hyperv",
+        "docker", "bluetooth", "loopback", "ppp", "tap", "tun", "veth",
+    ]
+    .iter()
+    .any(|k| n.contains(k))
 }
 
 fn is_lan_v4(ip: IpAddr) -> bool {
@@ -422,6 +435,18 @@ mod tests {
         assert!(!is_lan_v4("8.8.8.8".parse().unwrap()));
         assert!(!is_lan_v4("127.0.0.1".parse().unwrap()));
         assert!(!is_lan_v4("::1".parse().unwrap()));
+    }
+
+    #[test]
+    fn virtual_iface_filter() {
+        assert!(is_virtual_iface("VMware Network Adapter VMnet8"));
+        assert!(is_virtual_iface("vEthernet (WSL (Hyper-V firewall))"));
+        assert!(is_virtual_iface("VirtualBox Host-Only Network"));
+        assert!(is_virtual_iface("docker0"));
+        assert!(is_virtual_iface("Bluetooth Network Connection"));
+        assert!(!is_virtual_iface("以太网"));
+        assert!(!is_virtual_iface("Wi-Fi"));
+        assert!(!is_virtual_iface("dev03"));
     }
 
     #[test]
