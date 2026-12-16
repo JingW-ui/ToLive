@@ -16,9 +16,11 @@ import 'package:permission_handler/permission_handler.dart';
 import 'core/quick_pick.dart';
 import 'models.dart';
 import 'preview_page.dart';
+import 'services/dir_settings.dart';
 import 'services/export_service.dart';
 import 'scan_page.dart';
 import 'services/library_service.dart';
+import 'services/media_channel.dart';
 import 'services/records_store.dart';
 import 'services/usb_channel.dart';
 import 'services/usb_controller.dart';
@@ -80,6 +82,7 @@ class _HomePageState extends State<HomePage> {
   Directory? _support;
   ExportService? _export;
   RecordsStore? _records;
+  DirSettingsStore? _dirStore;
 
   int _tab = 0;
 
@@ -96,10 +99,14 @@ class _HomePageState extends State<HomePage> {
     final records = RecordsStore(
       File('${dir.path}${Platform.pathSeparator}records.jsonl'),
     );
+    final dirStore = await DirSettingsStore.open(
+      File('${dir.path}${Platform.pathSeparator}export_dir.json'),
+    );
     if (!mounted) return;
     setState(() {
       _support = dir;
       _records = records;
+      _dirStore = dirStore;
       _export = ExportService(records);
     });
   }
@@ -110,11 +117,12 @@ class _HomePageState extends State<HomePage> {
       body: IndexedStack(
         index: _tab,
         children: [
-          _support == null
+          _support == null || _dirStore == null
               ? const SizedBox.shrink()
               : LibraryPage(
                   supportDir: _support!,
                   exportService: _export!,
+                  dirStore: _dirStore!,
                   visible: _tab == 0,
                   onGoCamera: () => setState(() => _tab = 1),
                 ),
@@ -142,6 +150,7 @@ class _HomePageState extends State<HomePage> {
 class LibraryPage extends StatefulWidget {
   final Directory supportDir;
   final ExportService exportService;
+  final DirSettingsStore dirStore;
   /// IndexedStack 常驻子树:切回本页时重扫(相机刚导入的内容才会上屏)
   final bool visible;
   /// 相机素材页签「去连接」入口
@@ -150,6 +159,7 @@ class LibraryPage extends StatefulWidget {
     super.key,
     required this.supportDir,
     required this.exportService,
+    required this.dirStore,
     required this.visible,
     required this.onGoCamera,
   });
@@ -341,6 +351,9 @@ class _LibraryPageState extends State<LibraryPage> {
 
   Future<void> _doExport(List<MediaCard> selection) async {
     if (_exporting || selection.isEmpty) return;
+    // 导出前确认/更换落库目录(相册子目录 / 自定义 / SAF 其他目录)
+    final dir = await _pickExportDir();
+    if (dir == null) return;
     setState(() {
       _exporting = true;
       _progress = const ExportProgress(done: 0, total: 0, filename: '', phase: '');
@@ -350,6 +363,7 @@ class _LibraryPageState extends State<LibraryPage> {
         selection,
         // v1 固定桌面端出厂参数:W=3.0 Δ=0.6 固定3张 跳黑+寻清晰(PRD §6.1)
         const QuickParams(),
+        dir,
         (p) {
           if (mounted) setState(() => _progress = p);
         },
@@ -357,7 +371,7 @@ class _LibraryPageState extends State<LibraryPage> {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
           backgroundColor: kPanel,
-          content: Text('导出完成:成功 $ok · 已写入相册 DCIM/ToLive/动图'),
+          content: Text('导出完成:成功 $ok · 已写入 ${dir.label}'),
         ));
       }
       setState(() => _selected.clear());
@@ -377,6 +391,125 @@ class _LibraryPageState extends State<LibraryPage> {
         _progress = null;
       });
     }
+  }
+
+  /// 弹目录选择面板:相册子目录(预设/自定义)或 SAF 其他目录。返回 null = 用户取消。
+  Future<ExportDir?> _pickExportDir() async {
+    final current = widget.dirStore.dir;
+    ExportDir? picked;
+
+    bool sameAsCurrent(ExportDir d) =>
+        d.mode == current.mode &&
+        (d.isMedia ? d.relPath == current.relPath : d.treeUri == current.treeUri);
+
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: kPanel,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(14)),
+      ),
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Padding(
+              padding: EdgeInsets.fromLTRB(16, 14, 16, 4),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: Text('导出到',
+                    style: TextStyle(
+                        color: kFg, fontSize: 14, fontWeight: FontWeight.w600)),
+              ),
+            ),
+            for (final (label, sub) in kPresetDirs)
+              ListTile(
+                dense: true,
+                onTap: () {
+                  picked = ExportDir.media(
+                      relPath: 'DCIM/ToLive/$sub', label: label);
+                  Navigator.of(ctx).pop();
+                },
+                leading: SizedBox(
+                  width: 22,
+                  child: sameAsCurrent(ExportDir.media(relPath: 'DCIM/ToLive/$sub'))
+                      ? const Icon(Icons.check, color: kFg, size: 18)
+                      : null,
+                ),
+                title: Text(label,
+                    style: TextStyle(
+                        color: kFg, fontSize: 13,
+                        fontWeight: sameAsCurrent(
+                                ExportDir.media(relPath: 'DCIM/ToLive/$sub'))
+                            ? FontWeight.w600
+                            : FontWeight.w400)),
+                subtitle: Text('DCIM/ToLive/$sub',
+                    style: const TextStyle(color: kMutedFg, fontSize: 11)),
+              ),
+            ListTile(
+              dense: true,
+              leading: const SizedBox(width: 22),
+              title: const Text('自定义相册子目录',
+                  style: TextStyle(color: kFg, fontSize: 13)),
+              onTap: () => _askCustomDir(ctx, (dir) {
+                picked = dir;
+                Navigator.of(ctx).pop();
+              }),
+            ),
+            ListTile(
+              dense: true,
+              leading: const SizedBox(width: 22),
+              title: const Text('浏览其他目录…',
+                  style: TextStyle(color: kFg, fontSize: 13)),
+              subtitle: const Text('SAF 授权目录,相册可能扫不到',
+                  style: TextStyle(color: kMutedFg, fontSize: 11)),
+              onTap: () async {
+                final r = await MediaChannel.pickExportDir();
+                if (r == null || !ctx.mounted) return;
+                picked = ExportDir.saf(
+                  treeUri: r['treeUri']!.toString(),
+                  label: r['label']?.toString() ?? '其他目录',
+                );
+                Navigator.of(ctx).pop();
+              },
+            ),
+            const SizedBox(height: 8),
+          ],
+        ),
+      ),
+    );
+    if (picked == null) return null;
+    await widget.dirStore.set(picked!);
+    return picked;
+  }
+
+  Future<void> _askCustomDir(
+      BuildContext ctx, ValueChanged<ExportDir> onPick) async {
+    final ctrl = TextEditingController();
+    final ok = await showDialog<bool>(
+      context: ctx,
+      builder: (dctx) => AlertDialog(
+        backgroundColor: kPanel,
+        title: const Text('子目录名', style: TextStyle(color: kFg, fontSize: 15)),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          style: const TextStyle(color: kFg),
+          decoration: const InputDecoration(
+            hintText: '如 动图2 / 旅行',
+            hintStyle: TextStyle(color: kMutedFg),
+          ),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(dctx, false),
+              child: const Text('取消', style: TextStyle(color: kMutedFg))),
+          TextButton(
+              onPressed: () => Navigator.pop(dctx, true),
+              child: const Text('确定', style: TextStyle(color: kFg))),
+        ],
+      ),
+    );
+    if (ok == true) onPick(ExportDir.customMedia(ctrl.text));
   }
 
   void _showSortSheet() {
@@ -447,6 +580,19 @@ class _LibraryPageState extends State<LibraryPage> {
             onPressed: _showSortSheet,
             icon: const Icon(Icons.sort),
             tooltip: '排序:${_sort.label}',
+          ),
+          IconButton(
+            onPressed: () async {
+              final messenger = ScaffoldMessenger.of(context);
+              final d = await _pickExportDir();
+              if (!mounted || d == null) return;
+              messenger.showSnackBar(SnackBar(
+                backgroundColor: kPanel,
+                content: Text('导出目录:${d.label}'),
+              ));
+            },
+            icon: const Icon(Icons.folder_outlined),
+            tooltip: '导出目录',
           ),
           IconButton(onPressed: _scanning ? null : _rescan, icon: const Icon(Icons.refresh)),
         ],
@@ -719,7 +865,7 @@ class _LibraryPageState extends State<LibraryPage> {
     return SliverGrid(
       gridDelegate: _gridDelegate,
       delegate: SliverChildBuilderDelegate(
-        (context, i) => _card(list[i]),
+        (context, i) => _card(list[i], list, i),
         childCount: list.length,
       ),
     );
@@ -955,7 +1101,11 @@ class _LibraryPageState extends State<LibraryPage> {
         return;
       }
       await Navigator.of(context).push(MaterialPageRoute(
-        builder: (_) => PreviewPage(card: c, onExport: () => _doExport([c])),
+        builder: (_) => PreviewPage(
+          cards: [c],
+          initialIndex: 0,
+          onExport: (card) => _doExport([card]),
+        ),
       ));
     } catch (e) {
       final msg = e is PlatformException ? (e.message ?? e.code) : e.toString();
@@ -1028,10 +1178,10 @@ class _LibraryPageState extends State<LibraryPage> {
     );
   }
 
-  Widget _card(MediaCard m) {
+  Widget _card(MediaCard m, List<MediaCard> list, int index) {
     final selected = _selected.contains(m.path);
     return GestureDetector(
-      // v2「先看后导」:轻点进预览,长按进多选(批量导出);多选态下轻点切换选中
+      // v2「先看后导」:轻点进预览(左右滑动切换相邻素材),长按进多选;多选态下轻点切换选中
       onTap: () {
         if (_selected.isNotEmpty) {
           setState(() {
@@ -1039,7 +1189,11 @@ class _LibraryPageState extends State<LibraryPage> {
           });
         } else {
           Navigator.of(context).push(MaterialPageRoute(
-            builder: (_) => PreviewPage(card: m, onExport: () => _doExport([m])),
+            builder: (_) => PreviewPage(
+              cards: list,
+              initialIndex: index,
+              onExport: (card) => _doExport([card]),
+            ),
           ));
         }
       },
@@ -1345,9 +1499,9 @@ class _RecordsPageState extends State<RecordsPage> {
                           style: const TextStyle(color: kFg, fontSize: 13),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis),
-                      subtitle: const Text(
-                        'JPEG+MP4 已入相册 DCIM/ToLive/动图',
-                        style: TextStyle(color: kMutedFg, fontSize: 11),
+                      subtitle: Text(
+                        'JPEG+MP4 · ${r.dirLabel.isEmpty ? "相册" : r.dirLabel}',
+                        style: const TextStyle(color: kMutedFg, fontSize: 11),
                       ),
                     );
                   },
