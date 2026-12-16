@@ -71,12 +71,15 @@ class ExportRow {
   final String src;
   final List<String> uris;
   final DateTime at;
+  /// 落库目录标签(相册子目录 / SAF 目录名);旧记录为空串
+  final String dirLabel;
 
   ExportRow({
     required this.baseName,
     required this.src,
     required this.uris,
     required this.at,
+    this.dirLabel = '',
   });
 
   Map<String, dynamic> toJson() => {
@@ -84,6 +87,7 @@ class ExportRow {
         'src': src,
         'uris': uris,
         'at': at.millisecondsSinceEpoch,
+        'dirLabel': dirLabel,
       };
 
   static ExportRow fromJson(Map<String, dynamic> j) => ExportRow(
@@ -91,6 +95,7 @@ class ExportRow {
         src: j['src'] as String,
         uris: (j['uris'] as List).cast<String>(),
         at: DateTime.fromMillisecondsSinceEpoch(j['at'] as int),
+        dirLabel: j['dirLabel'] as String? ?? '',
       );
 }
 
