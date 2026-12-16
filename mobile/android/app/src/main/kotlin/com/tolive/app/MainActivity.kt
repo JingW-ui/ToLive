@@ -2,6 +2,7 @@ package com.tolive.app
 
 import android.content.ContentValues
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.media.MediaCodec
 import android.media.MediaExtractor
@@ -12,6 +13,7 @@ import android.net.Uri
 import android.os.Environment
 import android.provider.MediaStore
 import android.view.WindowManager
+import androidx.documentfile.provider.DocumentFile
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -21,10 +23,47 @@ import java.nio.ByteBuffer
 import kotlin.math.roundToInt
 
 class MainActivity : FlutterActivity() {
+    private companion object {
+        const val REQ_PICK_DIR = 1001
+    }
+
     /// 媒体操作走后台线程池:抽帧/切窗是百毫秒级阻塞调用,放主线程会拖死
     /// 素材库滚动(真机 1000 素材踩坑,D32);Result 回调必须回主线程。
     /// D38:导出改 3 路并发(Dart 侧工人池),池同步扩到 4。
     private val mediaExecutor = java.util.concurrent.Executors.newFixedThreadPool(4)
+
+    /// 待返回的 SAF 目录选择结果(选择器回调异步回传)
+    private var pendingDirResult: MethodChannel.Result? = null
+
+    private fun launchDirPicker(result: MethodChannel.Result) {
+        pendingDirResult = result
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
+        intent.addFlags(
+            Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+        )
+        startActivityForResult(intent, REQ_PICK_DIR)
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != REQ_PICK_DIR) return
+        val res = pendingDirResult
+        pendingDirResult = null
+        val uri = data?.data
+        if (uri == null) {
+            res?.success(null)
+            return
+        }
+        contentResolver.takePersistableUriPermission(
+            uri,
+            Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+        )
+        val label = DocumentFile.fromTreeUri(this, uri)?.name
+            ?: uri.lastPathSegment ?: "已选目录"
+        res?.success(mapOf("treeUri" to uri.toString(), "label" to label))
+    }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -40,6 +79,11 @@ class MainActivity : FlutterActivity() {
                         }
                         result.success(true)
                     }
+                    return@setMethodCallHandler
+                }
+                if (call.method == "pickDir") {
+                    // SAF 目录选择器必须由 Activity 在主线程拉起(后台线程无法 startActivityForResult)
+                    runOnUiThread { launchDirPicker(result) }
                     return@setMethodCallHandler
                 }
                 mediaExecutor.execute {
@@ -95,6 +139,8 @@ class MainActivity : FlutterActivity() {
                 call.argument<String>("jpegPath")!!,
                 call.argument<String>("mp4Path")!!,
                 call.argument<String>("baseName")!!,
+                call.argument<String?>("relPath"),
+                call.argument<String?>("treeUri"),
             )
             else -> throw IllegalStateException("未实现的方法:${call.method}")
         }
@@ -376,12 +422,15 @@ class MainActivity : FlutterActivity() {
 
     // ---------- writePair ----------
 
-    /// D13 同名配对:JPEG + MP4 写入 DCIM/ToLive(相对路径固定,导出记录可复查)。
+    /// D13 同名配对:JPEG + MP4 写入 MediaStore 指定相对路径(默认 DCIM/ToLive/动图)。
     /// 返回两个 content URI 字符串。
-    private fun writePair(jpegPath: String, mp4Path: String, baseName: String): List<String> {
+    private fun writePair(
+        jpegPath: String,
+        mp4Path: String,
+        baseName: String,
+        rel: String = Environment.DIRECTORY_DCIM + "/ToLive/动图",
+    ): List<String> {
         val uris = mutableListOf<String>()
-        // v2 起成品进子相册「动图」(与有线导入的原片「原片」分开,目录即来源标签)
-        val rel = Environment.DIRECTORY_DCIM + "/ToLive/动图"
         insertMedia(jpegPath, "$baseName.jpg", "image/jpeg", rel)
             ?.let { uris.add(it.toString()) }
         insertMedia(mp4Path, "$baseName.mp4", "video/mp4", rel)
@@ -396,9 +445,32 @@ class MainActivity : FlutterActivity() {
 
     /// 去重写对:同名同尺寸已存在 → skip(同一成品发过两遍);
     /// 同名不同尺寸 → 加 _N 顺延,不产生覆盖语义混乱。
+    ///
+    /// 目标目录二选一:[relPath] = MediaStore 相对路径(相册可见);[treeUri] = SAF 授权目录。
+    /// SAF 下 DocumentFile 重名由系统自动加后缀,不做 _N 顺延。
     /// 返回 {status: saved|skip, uris?, base?}。
-    private fun writePairChecked(jpegPath: String, mp4Path: String, baseName: String): Map<String, Any> {
-        val rel = Environment.DIRECTORY_DCIM + "/ToLive/动图"
+    private fun writePairChecked(
+        jpegPath: String,
+        mp4Path: String,
+        baseName: String,
+        relPath: String?,
+        treeUri: String?,
+    ): Map<String, Any> {
+        // SAF 目录直写:不走 MediaStore,相册不一定扫到
+        if (!treeUri.isNullOrBlank()) {
+            val jpgUri = insertMediaSaf(treeUri, jpegPath, "$baseName.jpg", "image/jpeg")
+            val mp4Uri = insertMediaSaf(treeUri, mp4Path, "$baseName.mp4", "video/mp4")
+                ?: throw IllegalStateException("SAF 写入失败(MP4):$baseName")
+            if (jpgUri == null) throw IllegalStateException("SAF 写入失败(JPG):$baseName")
+            return mapOf(
+                "status" to "saved",
+                "uris" to listOf(jpgUri.toString(), mp4Uri.toString()),
+                "base" to baseName,
+            )
+        }
+
+        val rel = relPath?.ifBlank { null }
+            ?: (Environment.DIRECTORY_DCIM + "/ToLive/动图")
         val jpgLen = File(jpegPath).length()
         val mp4Len = File(mp4Path).length()
         if (sizesInRel(rel, "$baseName.jpg").contains(jpgLen) &&
@@ -413,8 +485,24 @@ class MainActivity : FlutterActivity() {
             n++
             if (n > 99) throw IllegalStateException("同名成品过多,放弃写入:$baseName")
         }
-        val uris = writePair(jpegPath, mp4Path, base)
+        val uris = writePair(jpegPath, mp4Path, base, rel)
         return mapOf("status" to "saved", "uris" to uris, "base" to base)
+    }
+
+    /// SAF 目录下写单个文件:同名先删再建,返回文档 Uri;失败返回 null。
+    private fun insertMediaSaf(
+        treeUri: String,
+        srcPath: String,
+        display: String,
+        mime: String,
+    ): Uri? {
+        val tree = DocumentFile.fromTreeUri(this, Uri.parse(treeUri)) ?: return null
+        tree.findFile(display)?.delete()
+        val doc = tree.createFile(mime, display) ?: return null
+        contentResolver.openOutputStream(doc.uri)?.use { os ->
+            File(srcPath).inputStream().use { it.copyTo(os) }
+        } ?: run { doc.delete(); return null }
+        return doc.uri
     }
 
     /// 该目录下同名行的字节大小列表(动图对跨图片/视频两个集合,都查)
