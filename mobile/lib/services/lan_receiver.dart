@@ -97,6 +97,22 @@ class LanReceiver {
   LanReceiver._();
   static final instance = LanReceiver._();
 
+  /// Android 模拟器访问宿主的标准回环地址(真机不存在,仅模拟器可达)
+  static const String _emulatorHost = '10.0.2.2';
+
+  /// 候选 IP:给定列表去重保序;Android 平台末尾追加模拟器宿主回环。
+  /// 真机上该地址不可达会在 connect 超时后自然跳过,不影响主候选。
+  List<String> _candidates(List<String> ips) {
+    final out = <String>[];
+    for (final ip in ips) {
+      if (ip.isNotEmpty && !out.contains(ip)) out.add(ip);
+    }
+    if (Platform.isAndroid && !out.contains(_emulatorHost)) {
+      out.add(_emulatorHost);
+    }
+    return out;
+  }
+
   final state = ValueNotifier<LanRxState>(const LanRxState());
 
   WebSocket? _ws;
@@ -126,7 +142,7 @@ class LanReceiver {
     }
     // 多候选 IP 逐个试连(多网卡/虚拟网卡场景),全部失败才报错
     Object? lastErr;
-    for (final ip in q.ips) {
+    for (final ip in _candidates(q.ips)) {
       try {
         await connect(ip, q.port, q.token, q);
         return;
@@ -193,7 +209,7 @@ class LanReceiver {
     final port = int.tryParse(portS);
     if (port == null || port <= 0 || ipsRaw == null || ipsRaw.isEmpty) return;
     final ips = ipsRaw.split(',').map((s) => s.trim()).where((s) => s.isNotEmpty).toList();
-    for (final ip in ips) {
+    for (final ip in _candidates(ips)) {
       try {
         await connect(ip, port, token);
         return;
