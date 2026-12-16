@@ -1,8 +1,6 @@
 /// tolive/media 平台通道的类型化封装(MainActivity.kt 的镜像面)。
 library;
 
-import 'dart:typed_data';
-
 import 'package:flutter/services.dart';
 
 import '../models.dart';
@@ -87,5 +85,34 @@ class MediaChannel {
       'mp4Path': mp4Path,
       'baseName': baseName,
     }))!;
+  }
+
+  /// 成对去重落库(本地导出用):同名同大小 → skip;同名不同大小 → `_N` 顺延。
+  ///
+  /// 目标目录二选一:
+  /// - [relPath]:MediaStore 相对路径(如 `DCIM/ToLive/动图`);
+  /// - [treeUri]:SAF 授权目录,DocumentFile 直写。
+  /// 返回 {status: saved|skip, uris?: [jpg, mp4], base?: 实际落库名}。
+  static Future<Map<String, dynamic>> writePairToDir(
+    String jpegPath,
+    String mp4Path,
+    String baseName, {
+    String? relPath,
+    String? treeUri,
+  }) async {
+    final r = await _ch.invokeMapMethod<String, dynamic>('writePairChecked', {
+      'jpegPath': jpegPath,
+      'mp4Path': mp4Path,
+      'baseName': baseName,
+      'relPath': relPath,
+      'treeUri': treeUri,
+    });
+    return (r ?? {}).cast<String, dynamic>();
+  }
+
+  /// 打开系统 SAF 目录选择器,返回 {treeUri, label};用户取消返回 null。
+  static Future<Map<String, dynamic>?> pickExportDir() async {
+    final r = await _ch.invokeMapMethod<String, dynamic>('pickDir');
+    return r?.cast<String, dynamic>();
   }
 }
